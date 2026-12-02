@@ -609,6 +609,13 @@
     </div>
 
     <div class="progreso-txt" id="copia-estado" style="margin-top:11px;"></div>
+
+    <!-- Cargar el .zip del pendrive: agrega lo que falta, no pisa nada. -->
+    <input type="file" id="archivo-copia" accept=".zip" style="display:none"
+           onchange="cargarCopia(this)">
+    <button class="btn btn-run" style="width:100%; margin-top:16px;"
+            onclick="document.getElementById('archivo-copia').click()">Cargar copia del pendrive</button>
+    <div class="progreso-txt" id="carga-estado" style="margin-top:11px;"></div>
   </div>
 
   <h2>Suscripciones</h2>
@@ -1159,6 +1166,29 @@ async function verCopia(){
     document.getElementById('copia-estado').textContent =
       `${d.filas_totales} datos en total · la base pesa ${d.tamano_mb} MB`;
   }catch(e){}
+}
+
+// Sube el .zip elegido. La app lo lee de a una fila: no se cuelga.
+async function cargarCopia(entrada){
+  const est = document.getElementById('carga-estado');
+  const archivo = entrada.files[0];
+  entrada.value = '';
+  if (!archivo) return;
+  if (!archivo.name.toLowerCase().endsWith('.zip')){
+    est.textContent = 'Tiene que ser el .zip que baja "Bajar la copia ahora".';
+    return;
+  }
+  const mb = (archivo.size / 1024 / 1024).toFixed(1);
+  est.textContent = `Cargando ${archivo.name} (${mb} MB)… no cierres esta página.`;
+  const datos = new FormData();
+  datos.append('archivo', archivo);
+  try{
+    const r = await fetch('/api/admin/restaurar?clave=' + encodeURIComponent(clave),
+                          {method:'POST', body: datos});
+    const d = await r.json();
+    est.textContent = d.mensaje || d.error;
+    verCopia();
+  }catch(e){ est.textContent = 'No se pudo cargar: ' + e.message; }
 }
 
 // ---------- Historico de años anteriores ----------
