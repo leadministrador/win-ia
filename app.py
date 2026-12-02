@@ -8901,40 +8901,82 @@ def admin_copia():
         return jsonify(ok=False, error="Acceso restringido."), 403
 
     from flask import Response
+    import zipfile
 
-    con = db()
-    tablas = [f["name"] for f in con.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'"
-    ).fetchall()]
+    # POR QUE ASI (01/12/2026): antes se juntaba toda la base en memoria y
+    # recien despues se mandaba. Con la base real Render se quedaba sin
+    # memoria y mataba la app ("SIGKILL"). Ahora se lee de a 500 filas,
+    # cada fila se escribe comprimida en el .zip y se manda enseguida:
+    # en memoria queda solo lo que esta en camino.
+    # Adentro va UNA FILA POR LINEA, para poder volver a cargarla tambien
+    # de a una linea, sin juntar todo.
+    fecha = hoy_argentina()
+    nombre = f"lea-win-ia-{fecha}"
 
-    copia = {
-        "app": "LEA WIN IA",
-        "version": 1,
-        "hecha_en": datetime.now().isoformat(timespec="seconds"),
-        "fecha_argentina": hoy_argentina(),
-        "tablas": {},
-    }
+    class _Salida:
+        # El zip escribe aca; lo escrito se manda y se vacia.
+        def __init__(self):
+            self.trozos = []
+        def write(self, b):
+            self.trozos.append(bytes(b))
+            return len(b)
+        def flush(self):
+            pass
+        def sacar(self):
+            t, self.trozos = b"".join(self.trozos), []
+            return t
 
-    for t in tablas:
-        if t in TABLAS_QUE_NO_VAN:
-            continue
+    def armar():
+        salida = _Salida()
+        con = db()
         try:
-            filas = con.execute(f"SELECT * FROM {t}").fetchall()
-            copia["tablas"][t] = [dict(f) for f in filas]
-        except Exception:
-            continue
-    con.close()
-
-    # Un resumen arriba, para saber de un vistazo que trae.
-    copia["resumen"] = {t: len(v) for t, v in copia["tablas"].items() if v}
-
-    texto = json.dumps(copia, ensure_ascii=False, indent=1)
-    nombre = f"lea-win-ia-{hoy_argentina()}.json"
+            # Una sola lectura de principio a fin: la copia sale como estaba
+            # la base al apretar el boton, aunque el motor siga guardando.
+            con.execute("BEGIN")
+            tablas = [f["name"] for f in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall() if f["name"] not in TABLAS_QUE_NO_VAN]
+            resumen = {}
+            for t in tablas:
+                try:
+                    n = con.execute(f"SELECT COUNT(*) c FROM {t}").fetchone()["c"]
+                    if n:
+                        resumen[t] = n
+                except Exception:
+                    continue
+            with zipfile.ZipFile(salida, "w", zipfile.ZIP_DEFLATED) as z:
+                # Con la fecha y hora de hoy (si no, el zip dice 1980).
+                info = zipfile.ZipInfo(f"{nombre}.jsonl",
+                                       date_time=ahora_argentina().timetuple()[:6])
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with z.open(info, "w", force_zip64=True) as dentro:
+                    cabecera = {"app": "LEA WIN IA", "version": 2,
+                                "hecha_en": datetime.now().isoformat(timespec="seconds"),
+                                "fecha_argentina": fecha, "resumen": resumen}
+                    dentro.write((json.dumps(cabecera, ensure_ascii=False) + "\n").encode())
+                    for t in resumen:
+                        cur = con.execute(f"SELECT * FROM {t}")
+                        while True:
+                            filas = cur.fetchmany(500)
+                            if not filas:
+                                break
+                            for f in filas:
+                                linea = json.dumps({"t": t, "f": dict(f)},
+                                                   ensure_ascii=False)
+                                dentro.write((linea + "\n").encode())
+                            trozo = salida.sacar()
+                            if trozo:
+                                yield trozo
+            trozo = salida.sacar()
+            if trozo:
+                yield trozo
+        finally:
+            con.close()
 
     return Response(
-        texto,
-        mimetype="application/json",
-        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+        armar(),
+        mimetype="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}.zip"'},
     )
 
 
@@ -8980,6 +9022,10 @@ def admin_restaurar():
     if not es_admin():
         return jsonify(ok=False, error="Acceso restringido."), 403
 
+    # El .zip del pendrive (boton "Cargar copia del pendrive").
+    if "archivo" in request.files:
+        return _restaurar_desde_zip(request.files["archivo"])
+
     d = request.get_json(silent=True) or {}
     if d.get("app") != "LEA WIN IA" or "tablas" not in d:
         return jsonify(ok=False,
@@ -9023,6 +9069,89 @@ def admin_restaurar():
     return jsonify(ok=True, restauradas=puestas, con_problemas=saltadas,
                    mensaje=("Copia restaurada. Lo que ya estaba se respetó, "
                             "solo se agregó lo que faltaba."))
+
+
+def _restaurar_desde_zip(archivo):
+    """
+    Carga el .zip que baja "Bajar la copia ahora".
+    POR QUE ASI (01/12/2026): leer la copia entera de una vez llevaba la
+    memoria a mas de 500 MB y Render mataba la app. Aca se lee UNA LINEA
+    por vez (una fila) y se guarda de a 500, soltando la base entre tanda
+    y tanda para que el motor pueda seguir guardando.
+    Igual que antes: NO borra ni pisa nada, solo agrega lo que falta.
+    """
+    import zipfile, io
+
+    try:
+        z = zipfile.ZipFile(archivo.stream)
+        nombres = [n for n in z.namelist() if n.endswith(".jsonl")]
+    except Exception:
+        nombres = []
+    if not nombres:
+        return jsonify(ok=False, error=(
+            "Ese archivo no es una copia de esta app. Tiene que ser el .zip "
+            "que baja el botón \"Bajar la copia ahora\".")), 400
+
+    con = db()
+    columnas_de = {}          # tabla -> sus columnas (None = no se carga)
+    puestas, saltadas, tanda = {}, {}, 0
+    try:
+        with z.open(nombres[0]) as crudo:
+            lineas = io.TextIOWrapper(crudo, encoding="utf-8")
+            cabecera = json.loads(lineas.readline() or "{}")
+            if cabecera.get("app") != "LEA WIN IA":
+                con.close()
+                return jsonify(ok=False,
+                               error="Ese archivo no es una copia de esta app."), 400
+            for linea in lineas:
+                try:
+                    d = json.loads(linea)
+                    tabla, fila = d["t"], d["f"]
+                except Exception:
+                    continue
+                if tabla not in columnas_de:
+                    # Solo tablas que de verdad existen, para no ejecutar
+                    # cualquier cosa.
+                    existe = tabla not in TABLAS_QUE_NO_VAN and con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        (tabla,)).fetchone()
+                    columnas_de[tabla] = ([f[1] for f in con.execute(
+                        f"PRAGMA table_info({tabla})").fetchall()] if existe else None)
+                columnas = columnas_de[tabla]
+                if not columnas or not isinstance(fila, dict):
+                    continue
+                cols = [c for c in fila.keys() if c in columnas]
+                if not cols:
+                    continue
+                try:
+                    cur = con.execute(
+                        f"INSERT OR IGNORE INTO {tabla} ({','.join(cols)}) "
+                        f"VALUES ({','.join('?' for _ in cols)})",
+                        [fila[c] for c in cols])
+                    # Cuenta solo las que de verdad faltaban.
+                    if cur.rowcount:
+                        puestas[tabla] = puestas.get(tabla, 0) + 1
+                except Exception:
+                    saltadas[tabla] = saltadas.get(tabla, 0) + 1
+                tanda += 1
+                if tanda >= 500:
+                    con.commit()
+                    tanda = 0
+        con.commit()
+    except Exception as e:
+        con.commit()
+        con.close()
+        return jsonify(ok=False, restauradas=puestas, error=(
+            f"Se cortó a la mitad ({e}). Lo cargado hasta ahí quedó guardado; "
+            "se puede volver a cargar el mismo archivo sin problema.")), 400
+    con.close()
+
+    total = sum(puestas.values())
+    return jsonify(ok=True, restauradas=puestas, con_problemas=saltadas,
+                   copia_del=cabecera.get("fecha_argentina"),
+                   mensaje=(f"Copia del {cabecera.get('fecha_argentina')} cargada: "
+                            f"se agregaron {total} datos que faltaban. "
+                            "Lo que ya estaba se respetó."))
 
 
 # ============================================================
