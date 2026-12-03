@@ -107,6 +107,10 @@
   }
   .btn-run{ background:var(--verde-turf); color:var(--hueso); }
   .btn-run:hover{ background:var(--verde-turf-2); }
+  /* Naranja oscuro de la app (#e8620c), solo para los botones de la copia
+     y de la tabla del Leadministrador (pedido de Leandro, 03/12). */
+  .btn-naranja{ background:#e8620c; color:#fff; }
+  .btn-naranja:hover{ background:#c9530a; }
   .btn-stop{ background:var(--carmin); color:var(--hueso); }
   .txt{
     width:100%; font-family:'Archivo',sans-serif; font-size:14px;
@@ -599,7 +603,7 @@
   <div class="caja-recolector">
     <div class="chips" id="chips-copia"></div>
 
-    <a class="btn btn-run" id="btn-bajar-copia" style="width:100%; margin-top:16px;
+    <a class="btn btn-run btn-naranja" id="btn-bajar-copia" style="width:100%; margin-top:16px;
        display:block; text-align:center; text-decoration:none;"
        href="#">Bajar la copia ahora</a>
 
@@ -613,9 +617,16 @@
     <!-- Cargar el .zip del pendrive: agrega lo que falta, no pisa nada. -->
     <input type="file" id="archivo-copia" accept=".zip" style="display:none"
            onchange="cargarCopia(this)">
-    <button class="btn btn-run" style="width:100%; margin-top:16px;"
+    <button class="btn btn-run btn-naranja" style="width:100%; margin-top:16px;"
             onclick="document.getElementById('archivo-copia').click()">Cargar copia del pendrive</button>
     <div class="progreso-txt" id="carga-estado" style="margin-top:11px;"></div>
+
+    <!-- Tabla para el Leadministrador: un corredor por fila, con lo que se
+         sabia ANTES de cada carrera. Se analiza alla y vuelve lo aprendido. -->
+    <a class="btn btn-run btn-naranja" id="btn-tabla-lea" style="width:100%; margin-top:16px;
+       display:block; text-align:center; text-decoration:none;"
+       href="#">Bajar tabla para el Leadministrador</a>
+    <div class="progreso-txt" style="margin-top:8px;">Un corredor por fila, de la carrera más vieja a la más nueva. Cada dato usa solo carreras anteriores.</div>
   </div>
 
   <h2>Suscripciones</h2>
@@ -1163,6 +1174,8 @@ async function verCopia(){
 
     const btn = document.getElementById('btn-bajar-copia');
     btn.href = '/api/admin/copia?clave=' + encodeURIComponent(clave);
+    document.getElementById('btn-tabla-lea').href =
+      '/api/admin/tabla-leadministrador?clave=' + encodeURIComponent(clave);
     document.getElementById('copia-estado').textContent =
       `${d.filas_totales} datos en total · la base pesa ${d.tamano_mb} MB`;
   }catch(e){}
