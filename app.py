@@ -9178,6 +9178,219 @@ def _restaurar_desde_zip(archivo):
 
 
 # ============================================================
+# TABLA PARA EL LEADMINISTRADOR (03/12/2026)
+# ============================================================
+# El reparto que decidio Leandro: la APP sabe de carreras y arma los datos;
+# el LEADMINISTRADOR (su artefacto) prueba modelos y entrega lo aprendido;
+# la app despues lo usa para pronosticar.
+#
+# Esta tabla es "lo que la app sabia ANTES de cada carrera": un corredor por
+# fila, de la carrera mas vieja a la mas nueva. Regla de oro: cada dato se
+# calcula SOLO con carreras de fechas anteriores. Si no, el modelo aprende
+# "viendo el futuro" y acierta de mentira.
+#  - Del corredor NO van cuerpos ni pago: son el resultado de esa carrera.
+#    Van "puesto" y "gano" al final, como lo que hay que predecir.
+#  - De la ficha NO va la edad de hoy: se calcula con el nacimiento.
+# La misma funcion (_variables_del_corredor) la va a usar la app para
+# pronosticar, asi aprender y pronosticar salen de la MISMA cuenta.
+
+COLUMNAS_TABLA = [
+    "fecha", "carrera", "hipodromo", "distancia", "pista", "estado",
+    "corredores", "caballo", "numero", "peso", "peso_vs_carrera",
+    "peso_corporal", "sexo", "edad",
+    "jockey_corridas", "jockey_gana_pct",
+    "entrenador_corridas", "entrenador_gana_pct",
+    "caballeriza_corridas", "caballeriza_gana_pct",
+    "padre_corridas", "padre_gana_pct",
+    "madre_corridas", "madre_gana_pct",
+    "campana_corridas", "campana_ganadas", "campana_puesto_prom",
+    "ultimas5_puesto_prom", "ultimo_puesto", "dias_desde_ultima",
+    "veces_esta_distancia",
+    "puesto", "gano",
+]
+QUIENES_TABLA = ("jockey", "entrenador", "caballeriza", "padre", "madre")
+
+
+def _numero_o_nada(v):
+    try:
+        return float(str(v).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _fecha_de(texto):
+    """'AAAA-MM-DD' o 'DD/MM/AAAA' -> date. None si no se entiende."""
+    t = str(texto or "").strip()
+    try:
+        if len(t) >= 10 and t[4] == "-":
+            return datetime.strptime(t[:10], "%Y-%m-%d").date()
+        if "/" in t:
+            return datetime.strptime(t[:10], "%d/%m/%Y").date()
+    except ValueError:
+        pass
+    return None
+
+
+def _ficha_para_tabla(fila):
+    """Lo que hace falta de una ficha: sexo, padre, madre, nacimiento y la
+    campaña como (fecha, puesto, distancia), de la mas vieja a la mas nueva."""
+    try:
+        datos = json.loads(fila["datos"] or "{}") or {}
+    except (json.JSONDecodeError, TypeError):
+        datos = {}
+    camp = []
+    try:
+        for c in json.loads(fila["carreras"] or "[]") or []:
+            f = _fecha_de(c.get("fecha"))
+            if f:
+                camp.append((f, _numero_o_nada(c.get("puesto")),
+                             _numero_o_nada(c.get("distancia"))))
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        pass
+    camp.sort(key=lambda x: x[0])
+    return {"sexo": datos.get("sexo") or "", "padre": datos.get("padre") or "",
+            "madre": datos.get("madre") or "",
+            "nacimiento": _fecha_de(datos.get("nacimiento")), "campana": camp}
+
+
+def _variables_del_corredor(corr, carrera, fecha, pesos_carrera, ficha, pasado):
+    """
+    Las variables de UN corredor, con lo que se sabia antes de largar.
+    corr: el corredor (peso, jockey, ...). carrera: distancia, hipodromo...
+    fecha: date de la carrera. pesos_carrera: pesos de todos los que corren.
+    ficha: _ficha_para_tabla(...) o None. pasado: {(quien, nombre): [corridas, ganadas]}
+    con SOLO carreras de fechas anteriores.
+    """
+    peso = _numero_o_nada(corr.get("peso"))
+    pesos = [p for p in pesos_carrera if p is not None]
+    dist = _numero_o_nada(carrera.get("distancia"))
+    v = {
+        "hipodromo": carrera.get("hipodromo") or "",
+        "distancia": dist, "pista": carrera.get("pista") or "",
+        "estado": carrera.get("estado") or "", "corredores": len(pesos_carrera),
+        "caballo": corr.get("nombre") or "",
+        "numero": _numero_o_nada(corr.get("numero")), "peso": peso,
+        "peso_vs_carrera": (round(peso - sum(pesos) / len(pesos), 2)
+                            if peso is not None and pesos else None),
+        "peso_corporal": _numero_o_nada(corr.get("peso_corporal")),
+        "sexo": (ficha or {}).get("sexo", ""), "edad": None,
+    }
+    nac = (ficha or {}).get("nacimiento")
+    if nac and fecha:
+        v["edad"] = round((fecha - nac).days / 365.25, 2)
+    nombres = {"jockey": corr.get("jockey"), "entrenador": corr.get("entrenador"),
+               "caballeriza": corr.get("caballeriza"),
+               "padre": (ficha or {}).get("padre"), "madre": (ficha or {}).get("madre")}
+    for quien in QUIENES_TABLA:
+        n, g = pasado.get((quien, nombres[quien] or ""), (0, 0)) if nombres[quien] else (0, 0)
+        v[f"{quien}_corridas"] = n
+        v[f"{quien}_gana_pct"] = round(100 * g / n, 2) if n else None
+    antes = [c for c in (ficha or {}).get("campana", []) if fecha and c[0] < fecha]
+    puestos = [c[1] for c in antes if c[1] is not None]
+    v.update({
+        "campana_corridas": len(antes) if ficha else None,
+        "campana_ganadas": sum(1 for p in puestos if p == 1) if ficha else None,
+        "campana_puesto_prom": round(sum(puestos) / len(puestos), 2) if puestos else None,
+        "ultimas5_puesto_prom": (round(sum(puestos[-5:]) / len(puestos[-5:]), 2)
+                                 if puestos else None),
+        "ultimo_puesto": puestos[-1] if puestos else None,
+        "dias_desde_ultima": (fecha - antes[-1][0]).days if antes else None,
+        "veces_esta_distancia": (sum(1 for c in antes if dist and c[2] == dist)
+                                 if ficha else None),
+    })
+    return v
+
+
+def _tabla_para_aprender():
+    """
+    Arma la tabla de a una carrera y la manda enseguida (como la copia):
+    no junta todo en memoria. Lee el historico ordenado por fecha y lleva
+    la cuenta de jockeys, entrenadores, etc. Lo de un dia se suma a la
+    cuenta recien cuando termina ese dia: asi ninguna carrera ve su propio
+    resultado ni el de otra del mismo dia.
+    """
+    import csv, io
+    salida = io.StringIO()
+    w = csv.writer(salida, delimiter=";", lineterminator="\n")
+    w.writerow(COLUMNAS_TABLA)
+    yield salida.getvalue()
+
+    con = db()
+    con_fichas = db()
+    pasado = {}
+    dia_actual, para_sumar = None, []
+    try:
+        filas = con.execute("""
+            SELECT url, numero, fecha, hipodromo, distancia, pista, estado, participantes
+            FROM historico WHERE participantes IS NOT NULL AND fecha IS NOT NULL
+            ORDER BY fecha, url
+        """)
+        for f in filas:
+            fecha = _fecha_de(f["fecha"])
+            if not fecha:
+                continue
+            if fecha != dia_actual:
+                # Termino un dia: recien ahora lo suyo pasa a ser "pasado".
+                for clave, gano in para_sumar:
+                    c = pasado.setdefault(clave, [0, 0])
+                    c[0] += 1
+                    c[1] += gano
+                dia_actual, para_sumar = fecha, []
+            try:
+                corredores = json.loads(f["participantes"]) or []
+            except (json.JSONDecodeError, TypeError):
+                continue
+            con_puesto = []
+            for p in corredores:
+                try:
+                    con_puesto.append((p, int(p.get("puesto"))))
+                except (TypeError, ValueError):
+                    continue       # sin puesto (retirado, no termino)
+            if len(con_puesto) < 2 or not any(pu == 1 for _, pu in con_puesto):
+                continue
+            perfiles = [p.get("perfil") for p, _ in con_puesto if p.get("perfil")]
+            fichas = {}
+            if perfiles:
+                huecos = ",".join("?" * len(perfiles))
+                for fi in con_fichas.execute(
+                        f"SELECT perfil, carreras, datos FROM fichas WHERE perfil IN ({huecos})",
+                        perfiles):
+                    fichas[fi["perfil"]] = _ficha_para_tabla(fi)
+            carrera = {"hipodromo": f["hipodromo"], "distancia": f["distancia"],
+                       "pista": f["pista"], "estado": f["estado"]}
+            pesos_carrera = [_numero_o_nada(p.get("peso")) for p, _ in con_puesto]
+            id_carrera = f"{f['fecha']}-{f['hipodromo'] or ''}-{f['numero'] or ''}"
+            salida.seek(0); salida.truncate()
+            for p, puesto in con_puesto:
+                ficha = fichas.get(p.get("perfil"))
+                v = _variables_del_corredor(p, carrera, fecha, pesos_carrera, ficha, pasado)
+                v.update({"fecha": f["fecha"], "carrera": id_carrera,
+                          "puesto": puesto, "gano": 1 if puesto == 1 else 0})
+                w.writerow(["" if v.get(c) is None else v.get(c) for c in COLUMNAS_TABLA])
+                for quien, nombre in (("jockey", p.get("jockey")), ("entrenador", p.get("entrenador")),
+                                      ("caballeriza", p.get("caballeriza")),
+                                      ("padre", (ficha or {}).get("padre")),
+                                      ("madre", (ficha or {}).get("madre"))):
+                    if nombre:
+                        para_sumar.append(((quien, nombre), 1 if puesto == 1 else 0))
+            yield salida.getvalue()
+    finally:
+        con.close()
+        con_fichas.close()
+
+
+@app.get("/api/admin/tabla-leadministrador")
+def admin_tabla_leadministrador():
+    """Baja la tabla para analizar en el Leadministrador (.csv, con ';')."""
+    if not es_admin():
+        return jsonify(ok=False, error="Acceso restringido."), 403
+    from flask import Response
+    nombre = f"lea-win-ia-tabla-{hoy_argentina()}.csv"
+    return Response(_tabla_para_aprender(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+# ============================================================
 # TERMINOS Y PRIVACIDAD
 # Hacen falta para cobrar y para publicar en cualquier tienda.
 # Los datos del responsable se cargan en Render, asi se cambian
