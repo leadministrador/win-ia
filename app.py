@@ -4191,22 +4191,39 @@ def admin_rendimiento():
     if not es_admin():
         return jsonify(ok=False, error="Acceso restringido."), 403
 
+    # POR QUE ASI (03/12/2026): antes se mezclaban dos cosas distintas y el
+    # acierto daba de mas (~20 % en vez del ~17 % real):
+    #  - los pronosticos de verdad, hechos ANTES de que se corra (los que
+    #    ven los usuarios: direccion /reuniones/detalle/), y
+    #  - los REHECHOS sobre carreras viejas del historico (/reuniones/carrera/),
+    #    que se calculan cuando el resultado ya existe.
+    # Las tarjetas ahora cuentan SOLO los de verdad, y solo si se crearon
+    # hasta el dia de la carrera (creado_en esta en hora de Render, UTC:
+    # se pasa a hora argentina restando 3 horas). Los rehechos van aparte.
+    REAL = ("url LIKE '%/reuniones/detalle/%' "
+            "AND date(creado_en, '-3 hours') <= substr(fecha, 1, 10)")
+    REHECHO = "url LIKE '%/reuniones/carrera/%'"
     con = db()
-    total = con.execute("SELECT COUNT(*) c FROM pronosticos").fetchone()["c"]
+    total = con.execute(f"SELECT COUNT(*) c FROM pronosticos WHERE {REAL}").fetchone()["c"]
     resueltos = con.execute(
-        "SELECT COUNT(*) c FROM pronosticos WHERE resultado IS NOT NULL"
+        f"SELECT COUNT(*) c FROM pronosticos WHERE resultado IS NOT NULL AND {REAL}"
     ).fetchone()["c"]
-    stats = con.execute("""
+    stats = con.execute(f"""
         SELECT
           SUM(acierto_ganador) ganadores,
           SUM(aciertos_top4) aciertos,
           COUNT(*) n
-        FROM pronosticos WHERE resultado IS NOT NULL
+        FROM pronosticos WHERE resultado IS NOT NULL AND {REAL}
     """).fetchone()
-    ultimos = con.execute("""
+    reh = con.execute(f"""
+        SELECT SUM(acierto_ganador) ganadores, SUM(aciertos_top4) aciertos,
+               COUNT(*) n
+        FROM pronosticos WHERE resultado IS NOT NULL AND {REHECHO}
+    """).fetchone()
+    ultimos = con.execute(f"""
         SELECT fecha, hipodromo, numero, ranking, resultado,
                acierto_ganador, aciertos_top4, comparado_en
-        FROM pronosticos WHERE resultado IS NOT NULL
+        FROM pronosticos WHERE resultado IS NOT NULL AND {REAL}
         ORDER BY id DESC LIMIT 20
     """).fetchall()
     pesos_actuales = con.execute(
@@ -4221,6 +4238,12 @@ def admin_rendimiento():
         carreras_comparadas=resueltos,
         acierto_ganador_pct=round((stats["ganadores"] or 0) / n * 100, 1) if n else None,
         acierto_top4_pct=round((stats["aciertos"] or 0) / (n * 4) * 100, 1) if n else None,
+        # Aparte, para comparar: los rehechos sobre carreras viejas.
+        rehechos_comparados=reh["n"] or 0,
+        rehechos_ganador_pct=(round((reh["ganadores"] or 0) / reh["n"] * 100, 1)
+                              if reh["n"] else None),
+        rehechos_top4_pct=(round((reh["aciertos"] or 0) / (reh["n"] * 4) * 100, 1)
+                           if reh["n"] else None),
         pesos=[dict(p) for p in pesos_actuales] or [
             {"clave": k, "valor": v, "actualizado_en": "inicial"}
             for k, v in PESOS_INICIALES.items()
