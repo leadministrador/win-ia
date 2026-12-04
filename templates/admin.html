@@ -627,6 +627,20 @@
        display:block; text-align:center; text-decoration:none;"
        href="#">Bajar tabla para el Leadministrador</a>
     <div class="progreso-txt" style="margin-top:8px;">Un corredor por fila, de la carrera más vieja a la más nueva. Cada dato usa solo carreras anteriores.</div>
+
+    <!-- Pronosticador: lo aprendido en el Leadministrador. Con uno cargado,
+         los usuarios ven ese pronostico; el viejo se mide aparte. -->
+    <div style="margin-top:22px; border-top:1px solid rgba(0,0,0,.12); padding-top:16px;">
+      <b>Pronosticador del Leadministrador</b>
+      <div class="progreso-txt" id="pron-estado" style="margin-top:8px;">Mirando…</div>
+      <input type="file" id="archivo-pron" accept=".json" style="display:none"
+             onchange="cargarPronosticador(this)">
+      <button class="btn btn-run" style="width:100%; margin-top:12px;"
+              onclick="document.getElementById('archivo-pron').click()">Cargar pronosticador</button>
+      <button class="btn" id="btn-quitar-pron" style="width:100%; margin-top:8px; display:none;"
+              onclick="quitarPronosticador()">Volver al pronóstico de siempre</button>
+      <div class="progreso-txt" id="pron-carga" style="margin-top:8px;"></div>
+    </div>
   </div>
 
   <h2>Suscripciones</h2>
@@ -1182,6 +1196,58 @@ async function verCopia(){
 }
 
 // Sube el .zip elegido. La app lo lee de a una fila: no se cuelga.
+// ---------- Pronosticador del Leadministrador ----------
+async function verPronosticador(){
+  const est = document.getElementById('pron-estado');
+  try{
+    const r = await fetch('/api/admin/pronosticador?clave=' + encodeURIComponent(clave));
+    const d = await r.json();
+    if (!d.en_uso){
+      est.textContent = 'No hay ninguno cargado: los usuarios ven el pronóstico de siempre.';
+      document.getElementById('btn-quitar-pron').style.display = 'none';
+      return;
+    }
+    const m = d.medido || {};
+    const g = m.aciertos_por_puesto && m.grupos ? (100 * m.aciertos_por_puesto[0] / m.grupos).toFixed(1) + ' %' : '—';
+    let t = `En uso: ${d.archivo || 'lo aprendido'} · cargado el ${(d.cargado_en || '').replace('T', ' ').slice(0, 16)} · `
+          + `en el Leadministrador acertó el 1.º en el ${g}.`;
+    t += d.comparadas
+      ? ` Desde que se cargó (${d.comparadas} carreras reales): nuevo ${d.nuevo_ganador_pct} % · viejo ${d.viejo_ganador_pct} % en el 1.º.`
+      : ' Todavía no hay carreras corridas para comparar con el viejo.';
+    if (d.ultimo_error) t += ` Último error (se usó el de siempre): ${d.ultimo_error}.`;
+    if (d.sin_traducir && d.sin_traducir.length) t += ` Sin traducir: ${d.sin_traducir.join(' · ')}.`;
+    est.textContent = t;
+    document.getElementById('btn-quitar-pron').style.display = 'block';
+  }catch(e){ est.textContent = 'No pude ver el pronosticador: ' + e.message; }
+}
+
+async function cargarPronosticador(entrada){
+  const msg = document.getElementById('pron-carga');
+  const archivo = entrada.files[0];
+  entrada.value = '';
+  if (!archivo) return;
+  msg.textContent = `Cargando ${archivo.name}…`;
+  const datos = new FormData();
+  datos.append('archivo', archivo);
+  try{
+    const r = await fetch('/api/admin/pronosticador?clave=' + encodeURIComponent(clave), {method:'POST', body: datos});
+    const d = await r.json();
+    msg.textContent = d.mensaje || d.error;
+    verPronosticador();
+  }catch(e){ msg.textContent = 'No se pudo cargar: ' + e.message; }
+}
+
+async function quitarPronosticador(){
+  if (!confirm('¿Volver al pronóstico de siempre? Lo aprendido se borra de la app (podés volver a cargarlo).')) return;
+  const msg = document.getElementById('pron-carga');
+  try{
+    const r = await fetch('/api/admin/pronosticador?quitar=1&clave=' + encodeURIComponent(clave), {method:'POST'});
+    const d = await r.json();
+    msg.textContent = d.mensaje || d.error;
+    verPronosticador();
+  }catch(e){ msg.textContent = 'No se pudo: ' + e.message; }
+}
+
 async function cargarCopia(entrada){
   const est = document.getElementById('carga-estado');
   const archivo = entrada.files[0];
@@ -2042,6 +2108,7 @@ verPromocion();
 verHistorico();
 seguirAjuste();
 verCopia();
+verPronosticador();
 setInterval(verHistorico, 60000);
   }catch(e){}
 }
@@ -2237,6 +2304,7 @@ verPromocion();
 verHistorico();
 seguirAjuste();
 verCopia();
+verPronosticador();
 setInterval(verHistorico, 60000);
 vigilarMotor();
 setInterval(vigilarMotor, 60000);
