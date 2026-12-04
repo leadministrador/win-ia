@@ -225,6 +225,25 @@ def init_db():
       comparado_en TEXT,
       UNIQUE(url,numero)
     );
+    -- Lo aprendido que sube Leandro desde el Leadministrador (03/12/2026).
+    -- Una sola fila: el que esta en uso.
+    CREATE TABLE IF NOT EXISTS pronosticador(
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      modelo TEXT NOT NULL,          -- el .json tal cual
+      nombre_archivo TEXT,
+      cargado_en TEXT NOT NULL
+    );
+    -- Lo que hubiera dicho el algoritmo VIEJO, mientras se usa el nuevo.
+    -- Solo para comparar en el panel. Igual que la tabla pronosticos.
+    CREATE TABLE IF NOT EXISTS pronosticos_viejo(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      url TEXT NOT NULL, numero INTEGER NOT NULL,
+      fecha TEXT, hipodromo TEXT,
+      ranking TEXT NOT NULL, resultado TEXT,
+      acierto_ganador INTEGER, aciertos_top4 INTEGER,
+      pesos_usados TEXT, creado_en TEXT NOT NULL, comparado_en TEXT,
+      UNIQUE(url,numero)
+    );
     CREATE TABLE IF NOT EXISTS algoritmo(
       clave TEXT PRIMARY KEY,
       valor REAL NOT NULL,
@@ -3511,7 +3530,8 @@ def analizar():
     for campo in OPCIONES_CONDICIONES:
         contexto_oficial[campo["clave"]] = oficiales.get(campo["clave"], "")
 
-    ranked_oficial, top_oficial = rankear(horses, contexto_oficial, pesos)
+    ranked_oficial, top_oficial = pronosticar(horses, contexto_oficial, pesos, fecha,
+                                              extra={"superficie": data.get("superficie", "")})
 
     # SOLO el pronostico oficial se guarda y se compara con el resultado.
     ya_corrida = any(h.get("puesto") for h in horses)
@@ -3522,6 +3542,8 @@ def analizar():
             top=top_oficial, participantes=horses,
             pesos=pesos, ya_corrida=ya_corrida,
         )
+        _registrar_viejo_tambien(data.get("url",""), data.get("numero"), fecha, hipodromo,
+                                 horses, contexto_oficial, pesos, ya_corrida)
     except Exception:
         pass  # que un fallo al guardar nunca rompa el pronostico al usuario
 
@@ -3559,11 +3581,11 @@ def analizar():
         if len(suyos) < 2:
             suyos = horses   # no dejar la carrera sin participantes
         contexto_usuario["participantes"] = suyos
-        _, top_usuario = rankear(suyos, contexto_usuario, pesos)
+        _, top_usuario = pronosticar(suyos, contexto_usuario, pesos, fecha)
 
         # Lo que cargo el usuario suma o resta sobre el puntaje ya calculado.
         if datos_caballos:
-            todos_u, _ = rankear(suyos, contexto_usuario, pesos)
+            todos_u, _ = pronosticar(suyos, contexto_usuario, pesos, fecha)
             for h in todos_u:
                 d_c = datos_caballos.get(normalize_text(h.get("nombre", "")))
                 if not d_c:
@@ -3616,7 +3638,7 @@ def analizar():
 
 
 def registrar_pronostico(url, numero, fecha, hipodromo, top, participantes,
-                         pesos, ya_corrida):
+                         pesos, ya_corrida, tabla="pronosticos"):
     """
     Guarda lo que predijo la app. Si la carrera ya tiene puestos reales,
     calcula el acierto y ajusta el algoritmo automaticamente.
@@ -3630,8 +3652,10 @@ def registrar_pronostico(url, numero, fecha, hipodromo, top, participantes,
 
     # Si ya hay un pronostico guardado para esta carrera, se conserva ese.
     con = db()
+    # Solo estas dos tablas: el nombre va dentro del SQL.
+    tabla = "pronosticos_viejo" if tabla == "pronosticos_viejo" else "pronosticos"
     previo = con.execute(
-        "SELECT ranking FROM pronosticos WHERE url=? AND numero=?",
+        f"SELECT ranking FROM {tabla} WHERE url=? AND numero=?",
         (url, int(numero))
     ).fetchone()
     con.close()
@@ -3656,16 +3680,16 @@ def registrar_pronostico(url, numero, fecha, hipodromo, top, participantes,
             aciertos_top4 = len(set(predichos) & set(resultado))
 
     con = db()
-    con.execute("""
-        INSERT INTO pronosticos(url,numero,fecha,hipodromo,ranking,resultado,
+    con.execute(f"""
+        INSERT INTO {tabla}(url,numero,fecha,hipodromo,ranking,resultado,
                                 acierto_ganador,aciertos_top4,pesos_usados,
                                 creado_en,comparado_en)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(url,numero) DO UPDATE SET
-          resultado=COALESCE(excluded.resultado, pronosticos.resultado),
-          acierto_ganador=COALESCE(excluded.acierto_ganador, pronosticos.acierto_ganador),
-          aciertos_top4=COALESCE(excluded.aciertos_top4, pronosticos.aciertos_top4),
-          comparado_en=COALESCE(excluded.comparado_en, pronosticos.comparado_en)
+          resultado=COALESCE(excluded.resultado, {tabla}.resultado),
+          acierto_ganador=COALESCE(excluded.acierto_ganador, {tabla}.acierto_ganador),
+          aciertos_top4=COALESCE(excluded.aciertos_top4, {tabla}.aciertos_top4),
+          comparado_en=COALESCE(excluded.comparado_en, {tabla}.comparado_en)
     """, (
         url, int(numero), fecha, hipodromo,
         json.dumps(predichos, ensure_ascii=False),
@@ -6205,7 +6229,8 @@ def _dejar_todo_listo(data, reunion, carrera):
             contexto[campo["clave"]] = oficiales.get(campo["clave"], "")
 
         pesos = cargar_pesos()
-        _, top = rankear(completos, contexto, pesos)
+        _, top = pronosticar(completos, contexto, pesos, fecha,
+                             extra={"superficie": data.get("superficie", "")})
 
         cache_set(f"listo:{reunion['url']}:{carrera['numero']}", {
             "participantes": completos,
@@ -9391,6 +9416,397 @@ def admin_tabla_leadministrador():
 
 
 # ============================================================
+# PRONOSTICADOR DEL LEADMINISTRADOR (03/12/2026)
+# ============================================================
+# Leandro baja la tabla, la analiza en su Leadministrador y sube aca "lo
+# aprendido" (.json). Desde ese momento los usuarios ven el pronostico del
+# Leadministrador. El viejo (score_horse + 27 pesos) se sigue calculando y
+# se guarda APARTE (tabla pronosticos_viejo), solo para comparar en el panel.
+# Si algo falla con el nuevo, se usa el viejo: el usuario nunca se queda sin
+# pronostico.
+#
+# Las variables de cada caballo salen de _variables_del_corredor: la MISMA
+# cuenta con la que se armo la tabla que aprendio el Leadministrador.
+
+import math
+import threading as _hilos_pron
+
+PRONOSTICADOR = {"version": None, "modelo": None, "ultimo_error": "",
+                 "pasado": {}, "faltan": {}}
+_CANDADO_PRON = _hilos_pron.Lock()
+
+# Como se llama cada puesto en el pronostico (palabras de Leandro).
+FRASES_PUESTO = ["Para ganar", "Cebollita", "Para la trifecta", "Para la cuatrifecta"]
+
+# Lo que se carga en el panel y lo que dice el historico no se escribe igual.
+# Sin traducir, el modelo no reconoce el valor y lo ignora. Se compara sin
+# acentos ni mayusculas; aca van solo las que NO coinciden asi.
+# Decidido por Leandro (03/12/2026): "Barrosa" = "Fangosa"; "Césped" es
+# césped y "Arena" es arena: el historico distingue Recta/Codo/Diagonal, asi
+# que se usa la que dice el programa de esa carrera.
+# "Liviana" = "Seca", pero el historico nunca dice "Seca": queda sin traducir.
+EQUIVALENCIAS = {"pista": {}, "estado": {"barrosa": "Fangosa"}}
+
+
+def _sin_acentos(t):
+    return normalize_text(t or "")
+
+
+def _equivalente(campo, valor, categorias, programa=""):
+    """El valor del panel, escrito como lo conoce lo aprendido. '' si no hay.
+    programa: lo que dice el programa de la carrera (para "Césped")."""
+    if not valor:
+        return ""
+    # "Césped"/"Arena" a secas: si el programa dice cual (Recta, Codo...), va ese.
+    if campo == "pista" and _sin_acentos(valor) in ("cesped", "arena") and programa \
+            and _sin_acentos(programa).startswith(_sin_acentos(valor)) and programa in categorias:
+        return programa
+    if valor in categorias:
+        return valor
+    clave = _sin_acentos(valor)
+    for c in categorias:
+        if _sin_acentos(c) == clave:
+            return c
+    destino = EQUIVALENCIAS.get(campo, {}).get(clave)
+    if destino and destino in categorias:
+        return destino
+    PRONOSTICADOR["faltan"][f"{campo}: {valor}"] = datetime.now().isoformat(timespec="minutes")
+    return ""
+
+
+def _pasado_para_pronosticar(dia):
+    """
+    Corridas y ganadas de cada jockey, entrenador, caballeriza, padre y
+    madre, SOLO con carreras de fechas anteriores a "dia" (la de la carrera).
+    Asi una carrera ya corrida nunca cuenta su propio resultado.
+    Las de hoy en adelante usan "hasta ayer". Se guardan 3 fechas a la vez y
+    se rehacen cada 30 minutos. MEDIDO: 0,7 s y ~6 MB cada una.
+    """
+    hoy = _fecha_de(hoy_argentina())
+    corte = min(dia, hoy) if dia and hoy else (dia or hoy)
+    clave = corte.isoformat()
+    guardado = PRONOSTICADOR["pasado"].get(clave)
+    if guardado and time.time() - guardado[0] < 1800:
+        return guardado[1]
+    con = db()
+    try:
+        sangre = {}
+        for f in con.execute("SELECT perfil, datos FROM fichas"):
+            try:
+                d = json.loads(f["datos"] or "{}") or {}
+            except (json.JSONDecodeError, TypeError):
+                d = {}
+            sangre[f["perfil"]] = (d.get("padre") or "", d.get("madre") or "")
+        pasado = {}
+        for f in con.execute("SELECT participantes FROM historico WHERE participantes IS NOT NULL "
+                             "AND fecha < ?", (clave,)):
+            try:
+                corredores = json.loads(f["participantes"]) or []
+            except (json.JSONDecodeError, TypeError):
+                continue
+            for p in corredores:
+                try:
+                    gano = 1 if int(p.get("puesto")) == 1 else 0
+                except (TypeError, ValueError):
+                    continue
+                pa, ma = sangre.get(p.get("perfil"), ("", ""))
+                for quien, nombre in (("jockey", p.get("jockey")), ("entrenador", p.get("entrenador")),
+                                      ("caballeriza", p.get("caballeriza")), ("padre", pa), ("madre", ma)):
+                    if nombre:
+                        c = pasado.setdefault((quien, nombre), [0, 0])
+                        c[0] += 1
+                        c[1] += gano
+    finally:
+        con.close()
+    if len(PRONOSTICADOR["pasado"]) >= 3:
+        PRONOSTICADOR["pasado"].pop(min(PRONOSTICADOR["pasado"], key=lambda k: PRONOSTICADOR["pasado"][k][0]))
+    PRONOSTICADOR["pasado"][clave] = (time.time(), pasado)
+    return pasado
+
+
+def pronosticador_activo():
+    """Lo aprendido que esta en uso, o None. Se lee de la base una vez por version."""
+    try:
+        con = db()
+        f = con.execute("SELECT cargado_en FROM pronosticador WHERE id=1").fetchone()
+        con.close()
+    except Exception:
+        return None
+    if not f:
+        PRONOSTICADOR["version"], PRONOSTICADOR["modelo"] = None, None
+        return None
+    if PRONOSTICADOR["version"] != f["cargado_en"] or PRONOSTICADOR["modelo"] is None:
+        with _CANDADO_PRON:
+            con = db()
+            g = con.execute("SELECT modelo, cargado_en FROM pronosticador WHERE id=1").fetchone()
+            con.close()
+            if not g:
+                return None
+            PRONOSTICADOR["modelo"] = json.loads(g["modelo"])
+            PRONOSTICADOR["version"] = g["cargado_en"]
+    return PRONOSTICADOR["modelo"]
+
+
+def version_pronosticador():
+    """Para saber si un pronostico guardado se hizo con el pronosticador actual."""
+    return PRONOSTICADOR["version"] if pronosticador_activo() else None
+
+
+# ---------- aplicar lo aprendido (la misma cuenta que el Leadministrador) ----------
+def _pron_entrada(M, v):
+    x = []
+    for e in M["entradas"]:
+        val = v.get(e["columna"])
+        if e["tipo"] == "numero":
+            n = _numero_o_nada(val)
+            x.append(e["si_falta"] if n is None else n)
+        else:
+            t = str(val).strip() if val not in (None, "") else e["si_falta"]
+            x += [1.0 if t == c else 0.0 for c in e["categorias"]]
+    mu, sg = M["escala"]["media"], M["escala"]["desvio"]
+    return [(val - mu[j]) / sg[j] for j, val in enumerate(x)]
+
+
+def _pron_dotb(w, x):
+    return w[len(x)] + sum(w[j] * x[j] for j in range(len(x)))
+
+
+def _pron_softmax(o):
+    m = max(o)
+    e = [math.exp(v - m) for v in o]
+    s = sum(e)
+    return [v / s for v in e]
+
+
+def _pron_arbol(nd, x):
+    while "v" not in nd:
+        nd = nd["l"] if x[nd["f"]] <= nd["t"] else nd["r"]
+    return nd["v"]
+
+
+def _pron_modelo(m, x, clas, K):
+    t = m["tipo"]
+    if t == "arbol":
+        return _pron_arbol(m["raiz"], x)
+    if t == "bosque":
+        vs = [_pron_arbol(r, x) for r in m["arboles"]]
+        if clas:
+            return [sum(v[k] for v in vs) / len(vs) for k in range(K)]
+        return sum(vs) / len(vs)
+    if t == "lineal":
+        a = x + [v * v for v in x] if m.get("cuadrados") else list(x)
+        a.append(1.0)
+        return sum(a[j] * m["w"][j] for j in range(len(a)))
+    if t == "vecinos":
+        ds = sorted((sum((tj - xj) ** 2 for tj, xj in zip(fila, x)), i) for i, fila in enumerate(m["X"]))[:m["k"]]
+        if clas:
+            c = [0] * K
+            for _, i in ds:
+                c[m["y"][i]] += 1
+            return [v / len(ds) for v in c]
+        return sum(m["y"][i] for _, i in ds) / len(ds)
+    if t == "svr":
+        return _pron_dotb(m["w"], x) * m["sy"] + m["my"]
+    if t == "red":
+        h = [math.tanh(m["b1"][a] + sum(m["W1"][a][j] * x[j] for j in range(len(x)))) for a in range(len(m["b1"]))]
+        o = [m["b2"][q] + sum(m["W2"][q][a] * h[a] for a in range(len(h))) for q in range(len(m["b2"]))]
+        return _pron_softmax(o) if clas else o[0] * m["sy"] + m["my"]
+    if t == "bayes":
+        lp = []
+        for k in range(K):
+            s_ = math.log(m["pri"][k])
+            for j in range(len(x)):
+                va = m["va"][k][j]
+                s_ -= 0.5 * math.log(2 * math.pi * va) + (x[j] - m["mu"][k][j]) ** 2 / (2 * va)
+            lp.append(s_)
+        return _pron_softmax(lp)
+    if t == "logistica":
+        return _pron_softmax([_pron_dotb(w, x) for w in m["W"]])
+    if t == "svm":
+        o = [_pron_dotb(w, x) for w in m["W"]]
+        b = o.index(max(o))
+        return [1.0 if k == b else 0.0 for k in range(len(o))]
+    raise ValueError("modelo desconocido: " + str(t))
+
+
+def _pron_aplicar(M, x):
+    """Lo que dice el Leadministrador para una fila: numero (regresion) o probabilidades."""
+    clas = M["tarea"] == "clasificacion"
+    K = len(M.get("clases") or [])
+    ps = [_pron_modelo(m, x, clas, K) for m in M["modelos"]]
+    c = M["combinar"]
+    if c["modo"] == "stacking":
+        if clas:
+            f = [p[1] for p in ps] if K == 2 else [v for p in ps for v in p]
+            return _pron_softmax([_pron_dotb(w, f) for w in c["meta"]["W"]])
+        f = [(p - c["ys"]["m"]) / c["ys"]["s"] for p in ps] + [1.0]
+        return sum(f[j] * c["meta"]["w"][j] for j in range(len(f))) * c["ys"]["s"] + c["ys"]["m"]
+    if clas:
+        return [sum(w * p[k] for w, p in zip(c["pesos"], ps)) for k in range(K)]
+    return sum(w * p for w, p in zip(c["pesos"], ps))
+
+
+def _rankear_con_aprendido(M, participantes, contexto, fecha):
+    base = ordenar_para_pronosticar(participantes)
+    dia = _fecha_de(fecha) or _fecha_de(hoy_argentina())
+    pasado = _pasado_para_pronosticar(dia)
+    cats = {e["columna"]: e.get("categorias", []) for e in M["entradas"] if e["tipo"] == "texto"}
+    carrera = {
+        "hipodromo": contexto.get("hipodromo") or "",
+        "distancia": contexto.get("distancia") or "",
+        # Lo cargado en el panel, traducido; si no hay, lo que dice el programa.
+        "pista": (_equivalente("pista", contexto.get("pista"), cats.get("pista", []),
+                               contexto.get("superficie") or "")
+                  or contexto.get("superficie") or ""),
+        "estado": (_equivalente("estado", contexto.get("estado"), cats.get("estado", []))
+                   or _equivalente("estado", contexto.get("pista_dia"), cats.get("estado", []))),
+    }
+    perfiles = [p.get("perfil") for p in base if p.get("perfil")]
+    fichas = {}
+    if perfiles:
+        con = db()
+        try:
+            for fi in con.execute(f"SELECT perfil, carreras, datos FROM fichas WHERE perfil IN ({','.join('?' * len(perfiles))})", perfiles):
+                fichas[fi["perfil"]] = _ficha_para_tabla(fi)
+        finally:
+            con.close()
+    pesos_carrera = [_numero_o_nada(p.get("peso")) for p in base]
+    clas = M["tarea"] == "clasificacion"
+    bajo = not clas and (M.get("grupo") or {}).get("mejor", "mas_bajo") == "mas_bajo"
+    ranked = []
+    for p in base:
+        corr = dict(p)
+        if not corr.get("peso_corporal") and corr.get("peso_corporal_oficial"):
+            corr["peso_corporal"] = corr["peso_corporal_oficial"]
+        v = _variables_del_corredor(corr, carrera, dia, pesos_carrera, fichas.get(p.get("perfil")), pasado)
+        r = _pron_aplicar(M, _pron_entrada(M, v))
+        valor = r[-1] if clas else r
+        ranked.append({**p, "_valor": valor})
+    # Puntaje: mas alto = mejor, para que la pantalla funcione igual que hoy.
+    if ranked:
+        vals = [x["_valor"] for x in ranked]
+        peor = max(vals) if bajo else min(vals)
+        for x in ranked:
+            x["score"] = round((peor - x["_valor"]) * 10 if bajo else (x["_valor"] - peor) * 100, 1)
+    ranked.sort(key=lambda x: (-x["score"], x.get("nombre") or ""))
+    for i, x in enumerate(ranked):
+        x.pop("_valor", None)
+        x["motivos"] = [FRASES_PUESTO[i]] if i < len(FRASES_PUESTO) else []
+        x["pronosticador"] = "leadministrador"
+    top = ranked[:4]
+    if top:
+        piso = min(x["score"] for x in ranked)
+        ventajas = [max(1.0, x["score"] - piso) + 12 for x in top]
+        suma = sum(ventajas) or 1
+        for x, v in zip(top, ventajas):
+            x["probabilidad_relativa"] = round(v / suma * 100, 1)
+        _cuadrar_porcentajes(top)
+    return ranked, top
+
+
+def pronosticar(participantes, contexto, pesos, fecha="", extra=None):
+    """
+    El pronostico que ven los usuarios. Con pronosticador cargado, el del
+    Leadministrador; si no hay o si falla, el de siempre (rankear).
+    Devuelve (ranked, top) como rankear.
+    extra: datos que SOLO usa el nuevo (hipodromo, distancia, superficie del
+    programa). El viejo recibe el contexto de siempre, sin cambios.
+    """
+    M = pronosticador_activo()
+    if M:
+        try:
+            return _rankear_con_aprendido(M, participantes, {**contexto, **(extra or {})}, fecha)
+        except Exception as e:
+            PRONOSTICADOR["ultimo_error"] = f"{datetime.now().isoformat(timespec='minutes')} · {type(e).__name__}: {e}"
+    return rankear(participantes, contexto, pesos)
+
+
+def _registrar_viejo_tambien(url, numero, fecha, hipodromo, participantes, contexto, pesos, ya_corrida):
+    """Con el nuevo en uso, el viejo se guarda aparte solo para comparar."""
+    if not pronosticador_activo():
+        return
+    try:
+        _, top_viejo = rankear(participantes, contexto, pesos)
+        registrar_pronostico(url=url, numero=numero, fecha=fecha, hipodromo=hipodromo,
+                             top=top_viejo, participantes=participantes, pesos=pesos,
+                             ya_corrida=ya_corrida, tabla="pronosticos_viejo")
+    except Exception:
+        pass   # la comparacion nunca rompe el pronostico
+
+
+@app.route("/api/admin/pronosticador", methods=["GET", "POST"])
+def admin_pronosticador():
+    """GET: que esta en uso y como viene contra el viejo. POST: cargar el .json."""
+    if not es_admin():
+        return jsonify(ok=False, error="Acceso restringido."), 403
+    if request.method == "POST":
+        if request.args.get("quitar"):
+            con = db()
+            con.execute("DELETE FROM pronosticador WHERE id=1")
+            con.commit(); con.close()
+            PRONOSTICADOR["version"], PRONOSTICADOR["modelo"] = None, None
+            return jsonify(ok=True, mensaje="Listo: se volvió al pronóstico de siempre.")
+        archivo = request.files.get("archivo")
+        if not archivo:
+            return jsonify(ok=False, error="Falta el archivo."), 400
+        try:
+            texto = archivo.read().decode("utf-8")
+            M = json.loads(texto)
+        except Exception:
+            return jsonify(ok=False, error="No es un archivo de lo aprendido (.json) del Leadministrador."), 400
+        if M.get("formato") != "leadministrador-modelo" or M.get("version") != 1:
+            return jsonify(ok=False, error="No es un archivo de lo aprendido (.json) del Leadministrador."), 400
+        faltan = [e["columna"] for e in M.get("entradas", []) if e["columna"] not in COLUMNAS_TABLA]
+        if faltan:
+            return jsonify(ok=False, error=("Lo aprendido usa columnas que la app no calcula: "
+                                            + ", ".join(faltan) + ". Tiene que salir de la tabla que baja el panel.")), 400
+        if M.get("tarea") == "clasificacion" and len(M.get("clases") or []) != 2:
+            return jsonify(ok=False, error="Para pronosticar tiene que predecir el puesto (o ganó sí/no)."), 400
+        # Probarlo antes de guardarlo: una fila inventada tiene que dar un numero.
+        try:
+            prueba = _pron_aplicar(M, _pron_entrada(M, {}))
+            assert prueba is not None
+        except Exception as e:
+            return jsonify(ok=False, error=f"Lo aprendido no se pudo aplicar: {e}"), 400
+        ahora = datetime.now().isoformat(timespec="seconds")
+        con = db()
+        con.execute("INSERT INTO pronosticador(id, modelo, nombre_archivo, cargado_en) VALUES(1,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET modelo=excluded.modelo, "
+                    "nombre_archivo=excluded.nombre_archivo, cargado_en=excluded.cargado_en",
+                    (texto, archivo.filename or "", ahora))
+        con.commit(); con.close()
+        PRONOSTICADOR["version"], PRONOSTICADOR["modelo"], PRONOSTICADOR["ultimo_error"] = None, None, ""
+        return jsonify(ok=True, mensaje=f"Cargado: desde ahora los usuarios ven el pronóstico del Leadministrador ({archivo.filename}).")
+
+    con = db()
+    f = con.execute("SELECT nombre_archivo, cargado_en FROM pronosticador WHERE id=1").fetchone()
+    estado = {"en_uso": bool(f)}
+    if f:
+        M = pronosticador_activo() or {}
+        medido = (M.get("medido") or [{}])[0]
+        estado.update(archivo=f["nombre_archivo"], cargado_en=f["cargado_en"],
+                      objetivo=M.get("objetivo"), modelos=len(M.get("modelos", [])),
+                      medido=medido, ultimo_error=PRONOSTICADOR["ultimo_error"],
+                      sin_traducir=sorted(PRONOSTICADOR["faltan"]))
+        # Nuevo contra viejo, en las MISMAS carreras, desde que se cargo.
+        filas = con.execute("""
+            SELECT n.acierto_ganador ng, n.aciertos_top4 n4, v.acierto_ganador vg, v.aciertos_top4 v4
+            FROM pronosticos n JOIN pronosticos_viejo v ON v.url=n.url AND v.numero=n.numero
+            WHERE n.resultado IS NOT NULL AND v.resultado IS NOT NULL
+              AND n.creado_en >= ? AND n.url LIKE '%/reuniones/detalle/%'
+        """, (f["cargado_en"],)).fetchall()
+        n = len(filas)
+        estado["comparadas"] = n
+        if n:
+            estado["nuevo_ganador_pct"] = round(100 * sum(r["ng"] or 0 for r in filas) / n, 1)
+            estado["viejo_ganador_pct"] = round(100 * sum(r["vg"] or 0 for r in filas) / n, 1)
+            estado["nuevo_top4"] = round(sum(r["n4"] or 0 for r in filas) / n, 2)
+            estado["viejo_top4"] = round(sum(r["v4"] or 0 for r in filas) / n, 2)
+    con.close()
+    return jsonify(ok=True, **estado)
+
+
+# ============================================================
 # TERMINOS Y PRIVACIDAD
 # Hacen falta para cobrar y para publicar en cualquier tienda.
 # Los datos del responsable se cargan en Render, asi se cambian
@@ -11430,16 +11846,17 @@ def procesar_carrera(url_reunion, numero, fecha, hipodromo):
                              for p in participantes]
 
         pesos = cargar_pesos()
-        ranked, top = rankear(
-            participantes,
-            {"participantes": participantes, "pista_dia": data.get("estado", "")},
-            pesos,
-        )
+        contexto_rec = {"participantes": participantes, "pista_dia": data.get("estado", "")}
+        ranked, top = pronosticar(participantes, contexto_rec, pesos, fecha,
+                                  extra={"hipodromo": hipodromo, "distancia": data.get("distancia", ""),
+                                         "superficie": data.get("superficie", "")})
 
         registrar_pronostico(
             url=url_reunion, numero=numero, fecha=fecha, hipodromo=hipodromo,
             top=top, participantes=participantes, pesos=pesos, ya_corrida=ya_corrida,
         )
+        _registrar_viejo_tambien(url_reunion, numero, fecha, hipodromo,
+                                 participantes, contexto_rec, pesos, ya_corrida)
         return "comparada" if ya_corrida else "guardada"
     except Exception:
         return None

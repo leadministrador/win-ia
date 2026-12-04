@@ -555,7 +555,9 @@ def _armar_pronostico(reunion, carrera, data):
     for campo in A.OPCIONES_CONDICIONES:
         contexto[campo["clave"]] = oficiales.get(campo["clave"], "")
     pesos = A.cargar_pesos()
-    _, top = A.rankear(completos, contexto, pesos)
+    # Con pronosticador del Leadministrador cargado, el suyo; si no, el de siempre.
+    _, top = A.pronosticar(completos, contexto, pesos, fecha,
+                           extra={"superficie": data.get("superficie", "")})
     A.cache_set(_clave_listo(reunion["url"], carrera["numero"]), {
         "participantes": completos,
         "ranking": top,
@@ -566,6 +568,8 @@ def _armar_pronostico(reunion, carrera, data):
         "huella": _huella(corredores),
         "armado_en": datetime.now().isoformat(timespec="seconds"),
         "motor": True,
+        # Con que pronosticador se armo: si Leandro carga otro, se rearma.
+        "pronosticador": A.version_pronosticador(),
     })
     ESTADO["pronosticos_armados"] += 1
     return True
@@ -577,7 +581,8 @@ def _pronostico_sirve(reunion, carrera, data):
     if not listo or not listo.get("ranking"):
         return False
     corredores = [p for p in data.get("participantes", []) if not p.get("retirado")]
-    return listo.get("huella") == _huella(corredores)
+    return (listo.get("huella") == _huella(corredores)
+            and listo.get("pronosticador") == A.version_pronosticador())
 
 
 # ───────────────────────────────────────────── el circuito
