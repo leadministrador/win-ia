@@ -903,6 +903,20 @@
     font-size:15px; line-height:1.55; display:none;
   }
   .aviso-personal.visible{ display:block; }
+  /* Ranking por pista (04/12/2026): cuerpos detras del ganador */
+  .rk-pista{ margin-top:14px; border:1.5px solid var(--pergamino-2); border-radius:7px; }
+  .rk-pista > summary{
+    font-family:'Archivo',sans-serif; font-weight:600; font-size:16px;
+    color:var(--verde-turf); padding:13px; cursor:pointer; min-height:48px;
+  }
+  .rk-nota{ font-size:14px; opacity:.75; padding:0 13px 8px; line-height:1.45; }
+  .rk-scroll{ overflow-x:auto; padding:0 6px 10px; }
+  .rk-tabla{ border-collapse:collapse; width:100%; font-family:'Archivo',sans-serif; font-size:14px; }
+  .rk-tabla th, .rk-tabla td{ padding:7px 6px; text-align:center; border-bottom:1px solid var(--pergamino-2); white-space:nowrap; }
+  .rk-tabla th:first-child, .rk-tabla td:first-child{ text-align:left; white-space:normal; min-width:110px; }
+  .rk-tabla th{ font-size:12px; text-transform:uppercase; letter-spacing:.05em; opacity:.75; }
+  .rk-tabla .hoy{ background:var(--pergamino); font-weight:700; }
+  .rk-tabla small{ opacity:.55; font-weight:400; }
   .btn-volver-of{
     width:100%; font-family:'Archivo',sans-serif; font-weight:600; font-size:16px;
     background:transparent; color:var(--verde-turf);
@@ -1922,6 +1936,10 @@
           </button>
           <div id="ajuste-usuario" style="display:none;"></div>
           <div class="aviso-personal" id="aviso-personal"></div>
+          <details class="rk-pista" id="rk-pista" style="display:none;">
+            <summary>Cómo rindió cada caballo según la pista</summary>
+            <div id="rk-pista-cont"></div>
+          </details>
         </div>
 
         <div class="ficha-section">
@@ -2582,6 +2600,7 @@ async function elegirCarrera(c, itemEl){
                         hora: c.hora || ''};
       ultimosParticipantes = participantesActuales;
       ultimaCarreraData = carreraData;
+      porPista = listo.por_pista || [];
       retiradosPorMi = []; misDatos = {}; historialCaballo = {};
       try{
         await traerDatosOficiales(ultimoContexto.fecha, ultimoContexto.hipodromo);
@@ -2621,6 +2640,7 @@ async function elegirCarrera(c, itemEl){
     ultimoContexto = contexto;
     ultimosParticipantes = participantesActuales;
     ultimaCarreraData = carreraData;
+    porPista = [];
     retiradosPorMi = [];
     misDatos = {};
     historialCaballo = {};
@@ -2628,6 +2648,8 @@ async function elegirCarrera(c, itemEl){
     await traerCondiciones(contexto.fecha, contexto.hipodromo);
     renderCompetidores(participantesActuales);
     const analisis = await apiPost('/api/analizar', {...contexto, participantes: participantesActuales});
+    porPista = analisis.por_pista || [];
+    pintarRankingPista();
     renderPronostico(analisis.ranking || [], analisis);
   }catch(e){
     pron.innerHTML = estadoMsg('No se pudo calcular el pronóstico. ' + e.message, true);
@@ -3817,6 +3839,64 @@ function pintarCondiciones(){
         </div>
       </div>`;
   }).join('');
+  pintarRankingPista();
+}
+
+// RANKING POR PISTA (04/12/2026): cuerpos promedio detrás del ganador en
+// cada pista y estado. Lo calcula el servidor con lo guardado (0 pedidos al
+// sitio). Se ordena por la pista y el estado que estén elegidos: los del
+// usuario si ajustó, si no los oficiales, si no los del programa.
+let porPista = [];
+const COLS_PISTA = ['Arena','Césped','Normal','Pesada','Húmeda','Barrosa'];
+
+function columnasDeHoy(){
+  const elegida = clave => {
+    let v = condicionesMias[clave] || condicionesOficiales[clave] || '';
+    if (!v && ultimaCarreraData)
+      v = clave === 'pista' ? (ultimaCarreraData.superficie || '') : (ultimaCarreraData.estado || '');
+    return v;
+  };
+  const sinAcento = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const cols = [];
+  const p = sinAcento(elegida('pista'));
+  if (p.startsWith('arena')) cols.push('Arena');
+  else if (p.startsWith('cesped')) cols.push('Césped');
+  const e = {normal:'Normal', pesada:'Pesada', humeda:'Húmeda', fangosa:'Barrosa', barrosa:'Barrosa'}[sinAcento(elegida('estado'))];
+  if (e) cols.push(e);
+  return cols;
+}
+
+function pintarRankingPista(){
+  const caja = document.getElementById('rk-pista');
+  const cont = document.getElementById('rk-pista-cont');
+  if (!caja || !cont) return;
+  const conDatos = porPista.filter(f => f && f.columnas && Object.keys(f.columnas).length);
+  if (!conDatos.length){ caja.style.display = 'none'; return; }
+  caja.style.display = 'block';
+  const hoy = columnasDeHoy();
+  // Promedio de las columnas del día; sin datos de hoy, al final.
+  const valorHoy = f => {
+    const vs = hoy.map(c => f.columnas && f.columnas[c] ? f.columnas[c][0] : null).filter(v => v !== null);
+    return vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : Infinity;
+  };
+  const filas = porPista.map((f, i) => ({f, i, v: valorHoy(f)}))
+    .sort((a, b) => (a.v - b.v) || (a.i - b.i));
+  // Las columnas del día van primero: en el celular la tabla no entra
+  // entera y si no, la que importa queda tapada a la derecha.
+  const cols = hoy.concat(COLS_PISTA.filter(c => !hoy.includes(c)));
+  const esc = t => String(t).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  cont.innerHTML =
+    `<div class="rk-nota">Cuerpos promedio detrás del ganador. Entre paréntesis, cuántas carreras. Menos es mejor.` +
+    (hoy.length ? ` Ordenado por: ${hoy.join(' y ')}.` : ` Sin pista del día: orden del programa.`) + `</div>` +
+    `<div class="rk-scroll"><table class="rk-tabla"><thead><tr><th>Caballo</th>` +
+    cols.map(c => `<th class="${hoy.includes(c) ? 'hoy' : ''}">${c}</th>`).join('') +
+    `</tr></thead><tbody>` +
+    filas.map(({f}) => `<tr><td>${esc(f.nombre)}</td>` + cols.map(c => {
+      const d = f.columnas && f.columnas[c];
+      const txt = d ? `${String(d[0]).replace('.', ',')} <small>(${d[1]})</small>` : '—';
+      return `<td class="${hoy.includes(c) ? 'hoy' : ''}">${txt}</td>`;
+    }).join('') + `</tr>`).join('') +
+    `</tbody></table></div>`;
 }
 
 function alternarAjuste(){
