@@ -570,6 +570,9 @@ def _armar_pronostico(reunion, carrera, data):
         "motor": True,
         # Con que pronosticador se armo: si Leandro carga otro, se rearma.
         "pronosticador": A.version_pronosticador(),
+        # Ranking por pista (04/12/2026): sale de la lectura del pronostico
+        # nuevo, que ya esta en memoria: 0 pedidos al sitio.
+        "por_pista": A.ranking_por_pista(completos, fecha),
     })
     ESTADO["pronosticos_armados"] += 1
     return True
@@ -582,7 +585,9 @@ def _pronostico_sirve(reunion, carrera, data):
         return False
     corredores = [p for p in data.get("participantes", []) if not p.get("retirado")]
     return (listo.get("huella") == _huella(corredores)
-            and listo.get("pronosticador") == A.version_pronosticador())
+            and listo.get("pronosticador") == A.version_pronosticador()
+            # Los armados antes del ranking por pista no lo tienen: se rearman.
+            and "por_pista" in listo)
 
 
 # ───────────────────────────────────────────── el circuito

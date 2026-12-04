@@ -3625,6 +3625,7 @@ def analizar():
             condiciones_usadas=cambiadas,
             retirados_usuario=sorted(retirados_usuario),
             es_personal=True,
+            por_pista=ranking_por_pista(horses, fecha),
             aviso=("Este pronóstico usa " + " y ".join(avisos) +
                    ". No cambia el oficial ni las estadísticas de la app."),
         )
@@ -3634,7 +3635,8 @@ def analizar():
                    ya_corrida=ya_corrida,
                    condiciones_oficiales={c["clave"]: contexto_oficial.get(c["clave"], "")
                                           for c in OPCIONES_CONDICIONES},
-                   es_personal=False)
+                   es_personal=False,
+                   por_pista=ranking_por_pista(horses, fecha))
 
 
 def registrar_pronostico(url, numero, fecha, hipodromo, top, participantes,
@@ -9474,6 +9476,113 @@ def _equivalente(campo, valor, categorias, programa=""):
     return ""
 
 
+# ---------- ranking por pista: cuerpos detras del ganador ----------
+# El historico guarda los cuerpos de cada caballo CONTRA EL DE ADELANTE
+# (MEDIDO 04/12/2026: en 13.173 de 13.683 carreras uno de mas atras figura
+# con menos cuerpos), asi que se suman para saber a cuanto llego del ganador.
+# Valores decididos por Leandro (04/12/2026): v.m. 0,01 · hocico 0,1 ·
+# media cabeza 0,25 · medio pescuezo 0,35 · s.a. (sin aproximarse) 50.
+# Cabeza 0,3 y pescuezo 0,4: "mas o menos", entre los anteriores.
+# desm. / rodo / lo desconocido: la cuenta se corta ahi (no llegaron).
+from array import array
+
+CUERPOS_TEXTO = {"v.m.": 0.01, "hco": 0.1, "½ cza": 0.25, "cza": 0.3,
+                 "½ pzo": 0.35, "pzo": 0.4, "emp.": 0.0, "s.a.": 50.0}
+_FRACCION = {"": 0.0, "¼": 0.25, "½": 0.5, "¾": 0.75}
+COLUMNAS_PISTA = ["Arena", "Césped", "Normal", "Pesada", "Húmeda", "Barrosa"]
+
+
+def _cuerpos_a_numero(texto):
+    t = (texto or "").strip()
+    if t in CUERPOS_TEXTO:
+        return CUERPOS_TEXTO[t]
+    m = re.match(r"(\d*)\s*([¼½¾]?)\s*cpos?$", t)
+    if m and (m.group(1) or m.group(2)):
+        return (int(m.group(1)) if m.group(1) else 0) + _FRACCION[m.group(2)]
+    return None
+
+
+def _columnas_de(pista, estado):
+    """En que columnas del ranking cuenta una carrera."""
+    cols = []
+    p = normalize_text(pista or "")
+    if p.startswith("arena"):
+        cols.append("Arena")
+    elif p.startswith("cesped"):
+        cols.append("Césped")
+    e = {"normal": "Normal", "pesada": "Pesada", "humeda": "Húmeda",
+         "fangosa": "Barrosa", "barrosa": "Barrosa"}.get(normalize_text(estado or ""))
+    if e:
+        cols.append(e)
+    return cols
+
+
+def _clave_caballo(p):
+    # El numero del perfil (/ejemplares/perfil/440564/...) como clave: un
+    # entero ocupa mucho menos que el link entero. No choca con las demas
+    # claves de "pasado", que son tuplas (quien, nombre).
+    m = re.search(r"/perfil/(\d+)", p.get("perfil") or "")
+    return int(m.group(1)) if m else "n:" + normalize_text(p.get("nombre") or "")
+
+
+def _sumar_cuerpos(pasado, corredores, pista, estado):
+    cols = _columnas_de(pista, estado)
+    if not cols:
+        return
+    llegaron = []
+    for p in corredores:
+        try:
+            llegaron.append((int(p.get("puesto")), p))
+        except (TypeError, ValueError):
+            continue
+    llegaron.sort(key=lambda t: t[0])
+    distancias, suma = [], 0.0
+    for i, (_, p) in enumerate(llegaron):
+        if i:
+            v = _cuerpos_a_numero(p.get("cuerpos"))
+            if v is None:
+                break
+            suma += v
+        distancias.append((p, suma))
+    if len(distancias) < 2:
+        return   # sin cuerpos del 2.º no se sabe nada: no se cuenta la carrera
+    idx = [COLUMNAS_PISTA.index(c) for c in cols]
+    for p, d in distancias:
+        clave = _clave_caballo(p)
+        c = pasado.get(clave)
+        if c is None:
+            # array de 12 numeros (suma y cantidad por columna): MEDIDO
+            # 15 MB por fecha con diccionarios; asi ocupa bastante menos.
+            c = pasado[clave] = array("d", bytes(8 * 2 * len(COLUMNAS_PISTA)))
+        for i in idx:
+            c[2 * i] += d
+            c[2 * i + 1] += 1
+
+
+def ranking_por_pista(participantes, fecha):
+    """
+    Para la pantalla: de cada caballo, cuerpos promedio detras del ganador en
+    cada pista y estado, con cuantas carreras. Sale de la lectura que ya hace
+    el pronostico nuevo (cada 30 min): 0 pedidos al sitio, 0 lecturas nuevas.
+    """
+    try:
+        dia = _fecha_de(fecha) or _fecha_de(hoy_argentina())
+        pasado = _pasado_para_pronosticar(dia)
+    except Exception:
+        return []
+    filas = []
+    for p in participantes or []:
+        if p.get("retirado"):
+            continue
+        c = pasado.get(_clave_caballo(p))
+        filas.append({
+            "nombre": p.get("nombre") or "",
+            "columnas": {col: [round(c[2 * i] / c[2 * i + 1], 1), int(c[2 * i + 1])]
+                         for i, col in enumerate(COLUMNAS_PISTA) if c and c[2 * i + 1]},
+        })
+    return filas
+
+
 def _pasado_para_pronosticar(dia):
     """
     Corridas y ganadas de cada jockey, entrenador, caballeriza, padre y
@@ -9498,12 +9607,15 @@ def _pasado_para_pronosticar(dia):
                 d = {}
             sangre[f["perfil"]] = (d.get("padre") or "", d.get("madre") or "")
         pasado = {}
-        for f in con.execute("SELECT participantes FROM historico WHERE participantes IS NOT NULL "
-                             "AND fecha < ?", (clave,)):
+        for f in con.execute("SELECT participantes, pista, estado FROM historico "
+                             "WHERE participantes IS NOT NULL AND fecha < ?", (clave,)):
             try:
                 corredores = json.loads(f["participantes"]) or []
             except (json.JSONDecodeError, TypeError):
                 continue
+            # Ranking por pista (pedido por Leandro 04/12/2026): en la MISMA
+            # lectura, asi no se suma otra lectura entera de la base.
+            _sumar_cuerpos(pasado, corredores, f["pista"], f["estado"])
             for p in corredores:
                 try:
                     gano = 1 if int(p.get("puesto")) == 1 else 0
@@ -12024,7 +12136,8 @@ def api_motor_pronostico():
                    confianza=listo.get("confianza", 0),
                    ya_corrida=listo.get("ya_corrida", False),
                    condiciones_oficiales=listo.get("condiciones_oficiales", {}),
-                   armado_en=listo.get("armado_en", ""))
+                   armado_en=listo.get("armado_en", ""),
+                   por_pista=listo.get("por_pista", []))
 
 
 @app.get("/api/admin/motor")
