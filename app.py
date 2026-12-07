@@ -12272,14 +12272,22 @@ def resumen_lo_que_viene():
     proximas = sorted([r for r in calendario if r.get("fecha", "") >= hoy],
                       key=lambda r: r["fecha"])
     con = db()
-    # Todo el historico con puestos, una sola vez (en vez de una consulta por link).
-    con_puestos = set()
-    for f in con.execute("SELECT url, participantes FROM historico").fetchall():
-        try:
-            if any(p.get("puesto") for p in json.loads(f["participantes"] or "[]")):
-                con_puestos.add(f["url"])
-        except Exception:
-            continue
+    # POR QUE (07/12/2026): antes se leia TODO el historico de una vez para
+    # saber que carreras tienen puestos. Eso subia la memoria de Render
+    # (posible caida del 06/12 13:38). Ahora se pregunta solo por las
+    # carreras que hacen falta, una por una, por su direccion (que es la
+    # llave de la tabla: buscarla es instantaneo). Mismo resultado.
+    _con_puestos = {}
+
+    def tiene_puestos(url):
+        if url not in _con_puestos:
+            f = con.execute("SELECT participantes FROM historico WHERE url=?", (url,)).fetchone()
+            try:
+                _con_puestos[url] = bool(f) and any(
+                    p.get("puesto") for p in json.loads(f["participantes"] or "[]"))
+            except Exception:
+                _con_puestos[url] = False
+        return _con_puestos[url]
     a_mano_cola = {f["url"]: f["intentos"] for f in con.execute(
         "SELECT url, intentos FROM por_explorar WHERE hecho=0 AND intentos>=3").fetchall()}
     motivos = {f["clave"][len("falla:"):]: f["valor"] for f in con.execute(
@@ -12353,7 +12361,7 @@ def resumen_lo_que_viene():
                             continue
                         vistos_en_carrera.add(url)
                         fc["tab_necesarias"] += 1
-                        if url in con_puestos:
+                        if tiene_puestos(url):
                             fc["tab_guardadas"] += 1
                         elif url in a_mano_cola and url not in vistos_link:
                             vistos_link.add(url)
