@@ -1931,7 +1931,9 @@
         <div class="ficha-section" id="caja-condiciones" style="display:none;">
           <h4>Condiciones de la reunión</h4>
           <div class="oficiales-caja" id="oficiales-caja"></div>
-          <button class="btn-ajustar" id="btn-ajustar" onclick="alternarAjuste()">
+          <!-- 06/12/2026 (Leandro): el usuario no cambia las condiciones hasta
+               nuevo aviso. El boton queda oculto para no romper el codigo que lo usa. -->
+          <button class="btn-ajustar" id="btn-ajustar" style="display:none;" onclick="alternarAjuste()">
             Ajustar las condiciones
           </button>
           <div id="ajuste-usuario" style="display:none;"></div>
@@ -3807,7 +3809,6 @@ function pintarCondiciones(){
   // muestra lo que hay, sin decir de dónde sale.
   // Lo que cargue solo cambia SU pronóstico: el oficial usa lo del admin.
   document.getElementById('oficiales-caja').innerHTML =
-    `<div class="pedir-pista">Poné cómo está la pista hoy</div>` +
     (aMostrar.length
       ? `<div class="hoy-pista">Hoy: ${aMostrar.join(' · ')}</div>` : '') +
     (observacionesReunion
