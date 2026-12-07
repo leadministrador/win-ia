@@ -4738,10 +4738,8 @@ OPCIONES_CONDICIONES = [
      "opciones": ["Arena", "Arena (Codo)", "Césped"]},
     {"clave": "estado", "titulo": "Estado",
      "opciones": ["Normal", "Liviana", "Húmeda", "Pesada", "Barrosa"]},
-    {"clave": "viento", "titulo": "Viento",
-     "opciones": ["Sin viento", "A favor", "En contra", "Cruzado"]},
-    {"clave": "clima", "titulo": "Clima",
-     "opciones": ["Despejado", "Nublado", "Llovizna", "Lluvia"]},
+    # Viento y clima se sacaron el 06/12/2026 (Leandro): el pronostico del
+    # Leadministrador solo usa pista y estado. Las columnas siguen en la base.
 ]
 
 
@@ -4804,7 +4802,7 @@ def admin_condiciones():
           observaciones=excluded.observaciones, cargado_en=excluded.cargado_en
     """, (
         fecha, normalize_text(hipodromo),
-        valores["pista"], valores["estado"], valores["viento"], valores["clima"],
+        valores["pista"], valores["estado"], valores.get("viento", ""), valores.get("clima", ""),
         clean(d.get("observaciones", ""))[:400],
         datetime.now().isoformat(timespec="seconds"),
     ))
@@ -6368,14 +6366,17 @@ def completar_resultados():
             continue
         data = c.get("data") or {}
         if any(p.get("puesto") for p in data.get("participantes", [])):
-            continue        # ya tiene resultado
-        faltan.setdefault(c["url"], []).append(c["numero"])
+            # Ya tiene resultado (pudo traerlo otra tarea): igual se anota
+            # la comparacion si falta. 0 pedidos al sitio.
+            _anotar_comparacion(c, data)
+            continue
+        faltan.setdefault(c["url"], []).append(c)
 
     if not faltan:
         return 0            # nada que completar: no se molesta al sitio
 
     ahora = time.time()
-    for url, numeros in faltan.items():
+    for url, carreras in faltan.items():
         # Cada 40 minutos por reunion, no en cada vuelta de 15.
         ultima = _ULTIMA_BUSQUEDA_RESULTADO.get(url, 0)
         if ahora - ultima < MINUTOS_PARA_EL_RESULTADO * 60:
@@ -6385,7 +6386,8 @@ def completar_resultados():
             soup = fetch(url)
         except Exception:
             continue        # el sitio no contesta: se prueba en 40 minutos
-        for n in numeros:
+        for c in carreras:
+            n = c["numero"]
             try:
                 data = parse_race(soup, n)
             except Exception:
@@ -6396,8 +6398,85 @@ def completar_resultados():
                 continue    # el sitio todavia no lo publico
             cache_set(f"carrera:{url}:{n}", data)
             completadas += 1
+            _anotar_comparacion(c, data)
 
     return completadas
+
+
+def _anotar_comparacion(c, data):
+    """
+    POR QUE (06/12/2026): con el motor prendido, el pronostico que ve la
+    gente se arma de fondo y se guarda en el cache (listo:), pero NADIE lo
+    anotaba en las tablas que mira el panel. Entonces la revision de cada
+    6 horas lo rehacia con la carrera YA CORRIDA, y el panel comparaba eso.
+
+    Aca, cuando llega el resultado, se anota el pronostico del motor tal
+    como estaba ANTES de largar (el ultimo, ya sin los retirados), junto
+    con el resultado. Solo el oficial: el viejo ya no se compara. Si se armo despues de la largada, no se anota: mejor
+    perder esa carrera que ensuciar la comparacion.
+
+    0 pedidos al sitio. Nunca rompe nada: cualquier error se ignora.
+    """
+    try:
+        url, numero = c.get("url"), c.get("numero")
+        listo = lo_guardado(f"listo:{url}:{numero}")
+        if not listo or not listo.get("ranking") or not listo.get("armado_en"):
+            return False
+        armado = datetime.fromisoformat(listo["armado_en"])
+        hh, mm = (c.get("hora") or "")[:5].split(":")
+        largada = datetime.strptime(f"{c['fecha']} {int(hh):02d}:{int(mm):02d}",
+                                    "%Y-%m-%d %H:%M").replace(tzinfo=HUSO_ARGENTINA)
+        # armado_en esta en el reloj del SERVIDOR (Render: UTC). Se pasa la
+        # largada a ese mismo reloj para compararlas.
+        largada_servidor = largada.astimezone().replace(tzinfo=None)
+        if armado >= largada_servidor:
+            return False
+
+        llegados = sorted([p for p in data.get("participantes", [])
+                           if p.get("puesto") and not p.get("retirado")],
+                          key=lambda p: p["puesto"])
+        resultado = [p["nombre"] for p in llegados[:4]]
+        if not resultado:
+            return False
+
+        pesos = cargar_pesos()
+        # Solo el pronostico oficial (el del Leadministrador). Decision de
+        # Leandro (06/12/2026): ya no se compara contra el viejo.
+        filas = [("pronosticos", [x["nombre"] for x in listo["ranking"][:4]])]
+
+        ahora = datetime.now().isoformat(timespec="seconds")
+        con = db()
+        try:
+            for tabla, predichos in filas:
+                previo = con.execute(f"SELECT ranking, resultado FROM {tabla} WHERE url=? AND numero=?",
+                                     (url, int(numero))).fetchone()
+                if previo and previo["resultado"] and json.loads(previo["ranking"] or "[]") == predichos:
+                    continue    # ya estaba anotada igual: no se toca
+                # El del motor PISA lo que hubiera: lo que haya puesto la
+                # revision de 6 h se hizo con la carrera ya corrida.
+                con.execute(f"""
+                    INSERT INTO {tabla}(url,numero,fecha,hipodromo,ranking,resultado,
+                                        acierto_ganador,aciertos_top4,pesos_usados,
+                                        creado_en,comparado_en)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(url,numero) DO UPDATE SET
+                      ranking=excluded.ranking, resultado=excluded.resultado,
+                      acierto_ganador=excluded.acierto_ganador,
+                      aciertos_top4=excluded.aciertos_top4,
+                      creado_en=excluded.creado_en, comparado_en=excluded.comparado_en
+                """, (url, int(numero), c["fecha"], c.get("hipodromo", ""),
+                      json.dumps(predichos, ensure_ascii=False),
+                      json.dumps(resultado, ensure_ascii=False),
+                      1 if predichos and predichos[0] == resultado[0] else 0,
+                      len(set(predichos) & set(resultado)),
+                      json.dumps(pesos, ensure_ascii=False),
+                      listo["armado_en"], ahora))
+            con.commit()
+        finally:
+            con.close()
+        return True
+    except Exception:
+        return False
 
 
 def refrescar_las_que_estan_por_correrse():
@@ -8476,38 +8555,9 @@ def recolectar_historico():
             elif _es_horario_de_recoleccion() and ajuste("recoleccion_historico"):
                 trabajar_una_tanda(cuantos=40)
 
-            # El afinamiento va DESPUES del historico, de 7 a 9, nunca
-            # al mismo tiempo. Los dos juntos llegaban al limite de
-            # memoria y Render reiniciaba la app.
-            h = ahora_argentina().hour
-            hoy = hoy_argentina()
-            if (HORA_AFINAR <= h < HORA_AFINAR_FIN
-                    and not AJUSTE.get("corriendo")
-                    and AJUSTE.get("ultimo_dia") != hoy):
-                AJUSTE["ultimo_dia"] = hoy
-                if True:
-                    try:
-                        AJUSTE["corriendo"] = True
-                        AJUSTE["empezo"] = ahora_argentina().strftime("%H:%M:%S")
-                        r = ajustar_algoritmo()
-                        if r.get("ok"):
-                            HISTORICO["ultimo_ajuste"] = {
-                                "cuando": ahora_argentina().strftime("%Y-%m-%d %H:%M"),
-                                "ganador_antes": r["ganador_antes"],
-                                "ganador_ahora": r["ganador_ahora"],
-                                "carreras": r["carreras_usadas"],
-                                "cambios": len(r["cambios"]),
-                            }
-                    except Exception:
-                        pass
-                    finally:
-                        # Antes nunca se volvia a poner en False: despues
-                        # de la primera mañana quedaba "trabajando" para
-                        # siempre, no volvia a afinar solo hasta el proximo
-                        # deploy, y el boton del panel decia "ya se esta
-                        # afinando" sin estar haciendo nada.
-                        AJUSTE["corriendo"] = False
-                        AJUSTE["paso"] = ""
+            # El afinamiento automatico de 7 a 9 se saco el 06/12/2026
+            # (Leandro): solo ajustaba los pesos del pronostico viejo, que ya
+            # no ve nadie, y leia todo el historico (subia la memoria).
         except Exception:
             pass
         time.sleep(30)
