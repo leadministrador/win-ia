@@ -8920,7 +8920,11 @@ def admin_pronosticador():
     estado = {"en_uso": bool(f)}
     if f:
         M = pronosticador_activo() or {}
-        medido = (M.get("medido") or [{}])[0]
+        # 12/12/2026: la medicion del Leadministrador (la combinacion, que es la
+        # que pronostica en la app), no la del primero de la lista: a veces el
+        # primero es otro modelo (el Bosque) y el panel mostraba su numero.
+        lista = M.get("medido") or [{}]
+        medido = next((m for m in lista if m.get("modelo") == "Leadministrador"), lista[0])
         estado.update(archivo=f["nombre_archivo"], cargado_en=f["cargado_en"],
                       objetivo=M.get("objetivo"), modelos=len(M.get("modelos", [])),
                       medido=medido, ultimo_error=PRONOSTICADOR["ultimo_error"],
