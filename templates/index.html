@@ -3086,7 +3086,14 @@ function renderPronostico(ranking, respuesta){
   const pron = document.getElementById('pronostico');
   pron.innerHTML = '';
   if (ranking.length === 0){
-    pron.innerHTML = estadoMsg('No hay suficientes participantes confirmados para pronosticar.', true);
+    // 12/12/2026: sin el sistema viejo, una carrera puede quedar sin
+    // pronostico aunque tenga caballos (el Leadministrador fallo o no hay
+    // modelo cargado). El cartel de antes decia una causa que no era.
+    const corren = (typeof participantesActuales !== 'undefined' && participantesActuales || [])
+                     .filter(p => !p.retirado).length;
+    pron.innerHTML = estadoMsg(corren >= 2
+      ? 'Esta carrera todavía no tiene pronóstico.'
+      : 'No hay suficientes participantes confirmados para pronosticar.', true);
     return;
   }
 
