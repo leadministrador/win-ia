@@ -410,6 +410,49 @@
     table{ font-size:12px; }
     th,td{ padding:7px 6px; }
   }
+
+  /* ---- Panel en una pantalla (12/12/2026) ---- */
+  .grilla{ margin-top:6px; }
+  .grupo-tit{ font-family:'Space Mono',monospace; font-size:12px; letter-spacing:.08em;
+    text-transform:uppercase; opacity:.7; margin:14px 0 7px; }
+  .grupo-bts{ display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+  .bt-sec{ background:#e8762b; color:#fff; border:0; border-radius:12px; padding:12px 10px;
+    min-height:62px; text-align:left; cursor:pointer; font:600 15px/1.2 inherit;
+    display:flex; flex-direction:column; justify-content:center; gap:4px;
+    box-shadow:0 2px 6px rgba(0,0,0,.12); transition:transform .12s; }
+  .bt-sec:active{ transform:scale(.97); }
+  .bt-nota{ font-size:12px; font-weight:400; opacity:.95; }
+  .bt-nota:empty{ display:none; }
+  .bt-sec.falta{ background:#c62828; }
+  .bt-sec.proceso{ background:#1e6fd9; animation:latir-azul 1.4s ease-in-out infinite; }
+  @keyframes latir-azul{ 0%,100%{ box-shadow:0 0 0 0 rgba(30,111,217,.55);} 50%{ box-shadow:0 0 0 7px rgba(30,111,217,0);} }
+  .sec{ display:none; position:fixed; inset:0; z-index:500; overflow-y:auto;
+    background:var(--hueso); padding:0 18px 40px; }
+  .sec.abierta{ display:block; animation:sec-entra .18s ease-out; }
+  @keyframes sec-entra{ from{ opacity:0; transform:translateY(14px);} to{ opacity:1; transform:none;} }
+  .sec-cab{ position:sticky; top:0; background:var(--hueso); display:flex; align-items:center;
+    justify-content:space-between; gap:10px; padding:14px 0 8px; z-index:2; }
+  .sec-cab h2{ margin:0; }
+  .sec-x{ background:#e8762b; color:#fff; border:0; border-radius:50%; width:40px; height:40px;
+    font-size:18px; cursor:pointer; flex:none; }
+  .sec-res{ font-size:13px; opacity:.75; margin:0 0 12px; }
+  body.con-sec{ overflow:hidden; }
+  /* Para que entre en una pantalla: encabezado bajo y las 4 tarjetas en una fila. */
+  .top{ padding:14px 20px 30px; }
+  .top .marca{ margin-bottom:6px; }
+  .top h1{ font-size:24px; }
+  .top p{ display:none; }
+  .tarjetas{ grid-template-columns:repeat(4,1fr); gap:6px; margin:-22px auto 12px; }
+  .tarjeta{ padding:8px 7px; }
+  .tarjeta .rotulo{ font-size:8.5px; letter-spacing:.04em; line-height:1.2; min-height:2.4em; }
+  .tarjeta .valor{ font-size:21px; margin-top:3px; }
+  .tarjeta .nota{ display:none; }
+  .aviso-motor{ margin:0 20px 8px !important; padding:8px 12px !important; font-size:13px; }
+  .grupo-tit{ margin:10px 0 5px; }
+  .grupo-bts{ grid-template-columns:repeat(3,1fr); gap:6px; }
+  .bt-sec{ min-height:54px; padding:8px 9px; font-size:14px; border-radius:10px; }
+  .bt-nota{ font-size:11px; }
+  @media (prefers-reduced-motion:reduce){ .bt-sec.proceso,.sec.abierta{ animation:none; } }
 </style>
 </head>
 <body>
@@ -429,14 +472,42 @@
 <div class="wrap">
 
 
-  <h2 id="lo-que-viene">Lo que viene</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Las carreras que publicó el Stud Book: cuántas están cargadas, cuántas
-    tienen pronóstico y cuántas tienen TODAS sus tabuladas (de la última
-    participación hacia atrás). Abajo, lo que el motor no pudo traer: la
-    app te avisa al celular cuando aparece algo nuevo, y vos lo traés con
-    un botón. Nada va al sitio salvo ese botón.
-  </p>
+  <!-- Panel en una pantalla (12/12/2026, Leandro): botones naranja por tema;
+       cada uno abre su seccion con titulo y resumen. Rojo = falta algo,
+       azul que late = en proceso. Lo de adentro es lo mismo de siempre. -->
+  <div class="grilla">
+    <div class="grupo-tit">🏇 Carreras</div>
+    <div class="grupo-bts">
+      <button class="bt-sec" id="bt-lo-que-viene" onclick="abrirSec('lo-que-viene')"><span class="bt-tit">Lo que viene</span><span class="bt-nota" id="nota-lo-que-viene"></span></button>
+      <button class="bt-sec" id="bt-sec-historico" onclick="abrirSec('sec-historico')"><span class="bt-tit">Histórico de años anteriores</span><span class="bt-nota" id="nota-sec-historico"></span></button>
+      <button class="bt-sec" id="bt-sec-tv" onclick="abrirSec('sec-tv')"><span class="bt-tit">Transmisiones en vivo</span><span class="bt-nota" id="nota-sec-tv"></span></button>
+      <button class="bt-sec" id="bt-sec-cond" onclick="abrirSec('sec-cond')"><span class="bt-tit">Condiciones de la reunión</span><span class="bt-nota" id="nota-sec-cond"></span></button>
+      <button class="bt-sec" id="bt-sec-ultimas" onclick="abrirSec('sec-ultimas')"><span class="bt-tit">Últimas carreras comparadas</span><span class="bt-nota" id="nota-sec-ultimas"></span></button>
+    </div>
+    <div class="grupo-tit">🧠 Pronóstico</div>
+    <div class="grupo-bts">
+      <button class="bt-sec" id="bt-sec-lea" onclick="abrirSec('sec-lea')"><span class="bt-tit">Leadministrador</span><span class="bt-nota" id="nota-sec-lea"></span></button>
+      <button class="bt-sec" id="bt-sec-copia" onclick="abrirSec('sec-copia')"><span class="bt-tit">Copia de seguridad</span><span class="bt-nota" id="nota-sec-copia"></span></button>
+    </div>
+    <div class="grupo-tit">👥 Usuarios y cobro</div>
+    <div class="grupo-bts">
+      <button class="bt-sec" id="bt-sec-susc" onclick="abrirSec('sec-susc')"><span class="bt-tit">Suscripciones</span><span class="bt-nota" id="nota-sec-susc"></span></button>
+      <button class="bt-sec" id="bt-sec-planes" onclick="abrirSec('sec-planes')"><span class="bt-tit">Los planes</span><span class="bt-nota" id="nota-sec-planes"></span></button>
+      <button class="bt-sec" id="bt-sec-promo" onclick="abrirSec('sec-promo')"><span class="bt-tit">Prueba gratis</span><span class="bt-nota" id="nota-sec-promo"></span></button>
+      <button class="bt-sec" id="bt-sec-acceso" onclick="abrirSec('sec-acceso')"><span class="bt-tit">Dar acceso a mano</span><span class="bt-nota" id="nota-sec-acceso"></span></button>
+      <button class="bt-sec" id="bt-sec-uso" onclick="abrirSec('sec-uso')"><span class="bt-tit">Qué se usa más</span><span class="bt-nota" id="nota-sec-uso"></span></button>
+    </div>
+    <div class="grupo-tit">📱 App</div>
+    <div class="grupo-bts">
+      <button class="bt-sec" id="bt-sec-avisos" onclick="abrirSec('sec-avisos')"><span class="bt-tit">Avisos al celular</span><span class="bt-nota" id="nota-sec-avisos"></span></button>
+      <button class="bt-sec" id="bt-sec-anuncios" onclick="abrirSec('sec-anuncios')"><span class="bt-tit">Anuncios</span><span class="bt-nota" id="nota-sec-anuncios"></span></button>
+      <button class="bt-sec" id="bt-sec-inter" onclick="abrirSec('sec-inter')"><span class="bt-tit">Interruptores</span><span class="bt-nota" id="nota-sec-inter"></span></button>
+    </div>
+  </div>
+
+  <section class="sec" id="lo-que-viene" aria-hidden="true">
+    <div class="sec-cab"><h2>Lo que viene</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Las carreras que publicó el Stud Book: cuántas están cargadas, cuántas tienen pronóstico y cuántas tienen TODAS sus tabuladas (de la última participación hacia atrás). Abajo, lo que el motor no pudo traer: la app te avisa al celular cuando aparece algo nuevo, y vos lo traés con un botón. Nada va al sitio salvo ese botón.</p>
   <div class="caja-recolector">
     <div class="chips" id="chips-viene"></div>
     <div id="viene-reuniones" style="margin-top:16px;"></div>
@@ -445,18 +516,10 @@
             onclick="verLoQueViene(true)">Volver a contar</button>
     <div class="progreso-txt" id="viene-estado" style="margin-top:11px;"></div>
   </div>
-
-
-  <details class="plegada">
-  <summary><h2>Histórico de años anteriores</h2><span class="pleg-nota">Arrancar / Parar · chips</span></summary>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    El Stud Book no deja listar meses viejos, pero sí abrir una carrera si se
-    conoce su dirección. Esas direcciones están en la campaña de cada caballo.
-    De un caballo salen sus carreras, de cada carrera salen más caballos, y así
-    se va tejiendo hacia atrás. Trabaja de madrugada, despacio, para no molestar
-    al sitio.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-historico" aria-hidden="true">
+    <div class="sec-cab"><h2>Histórico de años anteriores</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">El Stud Book no deja listar meses viejos, pero sí abrir una carrera si se conoce su dirección. Esas direcciones están en la campaña de cada caballo. De un caballo salen sus carreras, de cada carrera salen más caballos, y así se va tejiendo hacia atrás. Trabaja de madrugada, despacio, para no molestar al sitio.</p>
   <div class="caja-recolector">
     <div class="chips" id="chips-historico"></div>
     <div class="progreso-txt" id="hist-estado" style="margin-top:12px;"></div>
@@ -472,29 +535,19 @@
             onclick="historicoLimpiar()">Borrar todo y empezar de cero</button>
     <div id="hist-anios" style="margin-top:14px;"></div>
   </div>
-  </details>
-
-
-  <!-- 'Recolección automática' (la vieja, por fechas) se sacó del panel el 14/10/2026 a pedido de Leandro. Las rutas siguen en app.py. -->
-
-  <h2>Transmisiones en vivo</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    La app busca la transmisión de cada hipódromo 25 minutos antes de
-    la primera carrera. Si no la encuentra, te avisa al celular y la
-    cargás acá.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-tv" aria-hidden="true">
+    <div class="sec-cab"><h2>Transmisiones en vivo</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">La app busca la transmisión de cada hipódromo 25 minutos antes de la primera carrera. Si no la encuentra, te avisa al celular y la cargás acá.</p>
   <div class="caja-recolector">
     <div class="chips" id="chips-tv"></div>
     <div id="lista-tv"></div>
     <div class="progreso-txt" id="tv-estado" style="margin-top:11px;"></div>
   </div>
-  <h2>Condiciones de la reunión</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Valen para todas las carreras de ese día y las ven todos los usuarios.
-    El usuario las puede cambiar para sí mismo, sin alterar el pronóstico oficial.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-cond" aria-hidden="true">
+    <div class="sec-cab"><h2>Condiciones de la reunión</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Valen para todas las carreras de ese día y las ven todos los usuarios. El usuario las puede cambiar para sí mismo, sin alterar el pronóstico oficial.</p>
   <div class="caja-recolector">
     <div class="fila-form" style="margin-bottom:14px;">
       <div class="campo">
@@ -522,65 +575,16 @@
             onclick="guardarCondiciones()">Guardar para toda la reunión</button>
     <div class="progreso-txt" id="cond-estado" style="margin-top:11px;"></div>
   </div>
-
-  <h2>Avisos al celular</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Los usuarios reciben un aviso cuando su caballo sale inscripto y una hora
-    antes de la carrera. Desde acá podés mandar un aviso a todos.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-ultimas" aria-hidden="true">
+    <div class="sec-cab"><h2>Últimas carreras comparadas</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Lo que pronosticó la app y lo que pasó en la pista, carrera por carrera.</p>
+  <div id="tabla-ultimas"><div class="estado">Cargando…</div></div>
+  </section>
+  <section class="sec" id="sec-lea" aria-hidden="true">
+    <div class="sec-cab"><h2>Leadministrador</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Las tablas para analizar en el Leadministrador y el pronosticador que vuelve de allá. Es el único pronóstico de la app.</p>
   <div class="caja-recolector">
-    <div class="chips" id="chips-avisos" style="margin-bottom:16px;"></div>
-
-    <button class="btn btn-run" style="width:100%;" onclick="probarAviso()">
-      Mandar un aviso de prueba
-    </button>
-
-    <div class="campo" style="margin-top:18px;">
-      <label>Título del aviso</label>
-      <input type="text" id="aviso-titulo" class="txt"
-             placeholder="Por ejemplo: Remate este sábado">
-    </div>
-    <div class="campo" style="margin-top:12px;">
-      <label>Texto</label>
-      <input type="text" id="aviso-cuerpo" class="txt"
-             placeholder="Lo que quieras contarles">
-    </div>
-
-    <button class="btn btn-borrar" style="width:100%; margin-top:14px;"
-            onclick="avisarATodos()">Mandar a todos</button>
-    <div class="progreso-txt" id="aviso-estado" style="margin-top:11px;"></div>
-  </div>
-
-
-
-  <h2>Copia de seguridad</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Todo lo que junta la app vive en el disco de Render. Si ese disco falla,
-    se pierde. Bajá el archivo cada tanto y guardalo en un pendrive.
-  </p>
-
-  <div class="caja-recolector">
-    <div class="chips" id="chips-copia"></div>
-
-    <a class="btn btn-run btn-naranja" id="btn-bajar-copia" style="width:100%; margin-top:16px;
-       display:block; text-align:center; text-decoration:none;"
-       href="#">Bajar la copia ahora</a>
-
-    <div class="aviso-copia">
-      <b>Guardala en dos lugares.</b> Un pendrive se puede perder o romper.
-      Subila también a Google Drive o mandátela por correo.
-    </div>
-
-    <div class="progreso-txt" id="copia-estado" style="margin-top:11px;"></div>
-
-    <!-- Cargar el .zip del pendrive: agrega lo que falta, no pisa nada. -->
-    <input type="file" id="archivo-copia" accept=".zip" style="display:none"
-           onchange="cargarCopia(this)">
-    <button class="btn btn-run btn-naranja" style="width:100%; margin-top:16px;"
-            onclick="document.getElementById('archivo-copia').click()">Cargar copia del pendrive</button>
-    <div class="progreso-txt" id="carga-estado" style="margin-top:11px;"></div>
-
     <!-- Tabla para el Leadministrador: un corredor por fila, con lo que se
          sabia ANTES de cada carrera. Se analiza alla y vuelve lo aprendido. -->
     <a class="btn btn-run btn-naranja" id="btn-tabla-lea" style="width:100%; margin-top:16px;
@@ -606,13 +610,35 @@
       <div class="progreso-txt" id="pron-carga" style="margin-top:8px;"></div>
     </div>
   </div>
+  </section>
+  <section class="sec" id="sec-copia" aria-hidden="true">
+    <div class="sec-cab"><h2>Copia de seguridad</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Todo lo que junta la app vive en el disco de Render. Si ese disco falla, se pierde. Bajá el archivo cada tanto y guardalo en un pendrive.</p>
+  <div class="caja-recolector">
+    <div class="chips" id="chips-copia"></div>
 
-  <h2>Suscripciones</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Quiénes pagan, quiénes están probando y quiénes no. Podés bajar la
-    lista para trabajarla en una planilla.
-  </p>
+    <a class="btn btn-run btn-naranja" id="btn-bajar-copia" style="width:100%; margin-top:16px;
+       display:block; text-align:center; text-decoration:none;"
+       href="#">Bajar la copia ahora</a>
 
+    <div class="aviso-copia">
+      <b>Guardala en dos lugares.</b> Un pendrive se puede perder o romper.
+      Subila también a Google Drive o mandátela por correo.
+    </div>
+
+    <div class="progreso-txt" id="copia-estado" style="margin-top:11px;"></div>
+
+    <!-- Cargar el .zip del pendrive: agrega lo que falta, no pisa nada. -->
+    <input type="file" id="archivo-copia" accept=".zip" style="display:none"
+           onchange="cargarCopia(this)">
+    <button class="btn btn-run btn-naranja" style="width:100%; margin-top:16px;"
+            onclick="document.getElementById('archivo-copia').click()">Cargar copia del pendrive</button>
+    <div class="progreso-txt" id="carga-estado" style="margin-top:11px;"></div>
+  </div>
+  </section>
+  <section class="sec" id="sec-susc" aria-hidden="true">
+    <div class="sec-cab"><h2>Suscripciones</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Quiénes pagan, quiénes están probando y quiénes no. Podés bajar la lista para trabajarla en una planilla.</p>
   <div class="caja-recolector">
     <div class="chips" id="chips-usuarios"></div>
 
@@ -623,35 +649,10 @@
 
     <div class="lista-usuarios" id="lista-usuarios"></div>
   </div>
-
-
-
-  <h2>Qué se usa más</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Cuántas veces se mira cada cosa. No se guarda quién hizo qué, solo
-    el total. Sirve para saber qué le interesa a la gente.
-  </p>
-
-  <div class="caja-recolector">
-    <div class="chips" id="chips-uso"></div>
-
-    <div class="fila-exportar">
-      <a class="btn btn-run" id="uso-csv" href="#">Bajar planilla</a>
-      <a class="btn btn-ghost" id="uso-json" href="#">Bajar para programas</a>
-    </div>
-
-    <div id="lista-uso" style="margin-top:16px;"></div>
-
-    <button class="btn btn-borrar" style="width:100%; margin-top:14px;"
-            onclick="borrarUso()">Empezar a contar de cero</button>
-    <div class="progreso-txt" id="uso-estado" style="margin-top:11px;"></div>
-  </div>
-  <h2>Los planes</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Lo que ve el usuario en la pantalla de suscripción. Podés cambiar el
-    precio y los textos sin publicar nada: se aplica al instante.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-planes" aria-hidden="true">
+    <div class="sec-cab"><h2>Los planes</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Lo que ve el usuario en la pantalla de suscripción. Podés cambiar el precio y los textos sin publicar nada: se aplica al instante.</p>
   <div class="caja-recolector">
     <a class="btn btn-run" style="width:100%; text-align:center;
        text-decoration:none; display:block; margin-bottom:16px;"
@@ -660,13 +661,10 @@
     <div id="lista-planes"></div>
     <div class="progreso-txt" id="planes-estado" style="margin-top:11px;"></div>
   </div>
-  <h2>Prueba gratis</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Elegí entre qué días el que crea una cuenta puede probar todo gratis
-    por un día, hasta las 23:59. Un teléfono, una sola prueba.
-    Si dejás las fechas vacías, la prueba queda apagada.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-promo" aria-hidden="true">
+    <div class="sec-cab"><h2>Prueba gratis</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Elegí entre qué días el que crea una cuenta puede probar todo gratis por un día, hasta las 23:59. Un teléfono, una sola prueba. Si dejás las fechas vacías, la prueba queda apagada.</p>
   <div class="caja-recolector">
     <div class="campos">
       <div class="campo">
@@ -688,12 +686,10 @@
 
     <div class="progreso-txt" id="promo-estado" style="margin-top:11px;"></div>
   </div>
-
-  <h2>Dar acceso a mano</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Para regalarle acceso a alguien, o si te pagó por fuera.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-acceso" aria-hidden="true">
+    <div class="sec-cab"><h2>Dar acceso a mano</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Para regalarle acceso a alguien, o si te pagó por fuera.</p>
   <div class="caja-recolector">
     <div class="campos">
       <div class="campo campo-sug">
@@ -724,22 +720,54 @@
     </div>
     <div class="progreso-txt" id="acc-estado" style="margin-top:11px;"></div>
   </div>
-  <h2>Interruptores</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Se prenden y apagan al instante, sin tener que publicar nada.
-  </p>
-
+  </section>
+  <section class="sec" id="sec-uso" aria-hidden="true">
+    <div class="sec-cab"><h2>Qué se usa más</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Cuántas veces se mira cada cosa. No se guarda quién hizo qué, solo el total. Sirve para saber qué le interesa a la gente.</p>
   <div class="caja-recolector">
-    <div id="lista-ajustes">
-      <div class="progreso-txt">Buscando…</div>
-    </div>
-  </div>
-  <h2>Anuncios</h2>
-  <p style="font-size:13px; opacity:.7; margin-top:-6px;">
-    Lo que cargues acá se muestra arriba de cualquier aviso que toque el usuario,
-    entre las fechas que elijas. Sirve para promocionar, informar o explicar.
-  </p>
+    <div class="chips" id="chips-uso"></div>
 
+    <div class="fila-exportar">
+      <a class="btn btn-run" id="uso-csv" href="#">Bajar planilla</a>
+      <a class="btn btn-ghost" id="uso-json" href="#">Bajar para programas</a>
+    </div>
+
+    <div id="lista-uso" style="margin-top:16px;"></div>
+
+    <button class="btn btn-borrar" style="width:100%; margin-top:14px;"
+            onclick="borrarUso()">Empezar a contar de cero</button>
+    <div class="progreso-txt" id="uso-estado" style="margin-top:11px;"></div>
+  </div>
+  </section>
+  <section class="sec" id="sec-avisos" aria-hidden="true">
+    <div class="sec-cab"><h2>Avisos al celular</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Los usuarios reciben un aviso cuando su caballo sale inscripto y una hora antes de la carrera. Desde acá podés mandar un aviso a todos.</p>
+  <div class="caja-recolector">
+    <div class="chips" id="chips-avisos" style="margin-bottom:16px;"></div>
+
+    <button class="btn btn-run" style="width:100%;" onclick="probarAviso()">
+      Mandar un aviso de prueba
+    </button>
+
+    <div class="campo" style="margin-top:18px;">
+      <label>Título del aviso</label>
+      <input type="text" id="aviso-titulo" class="txt"
+             placeholder="Por ejemplo: Remate este sábado">
+    </div>
+    <div class="campo" style="margin-top:12px;">
+      <label>Texto</label>
+      <input type="text" id="aviso-cuerpo" class="txt"
+             placeholder="Lo que quieras contarles">
+    </div>
+
+    <button class="btn btn-borrar" style="width:100%; margin-top:14px;"
+            onclick="avisarATodos()">Mandar a todos</button>
+    <div class="progreso-txt" id="aviso-estado" style="margin-top:11px;"></div>
+  </div>
+  </section>
+  <section class="sec" id="sec-anuncios" aria-hidden="true">
+    <div class="sec-cab"><h2>Anuncios</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Lo que cargues acá se muestra arriba de cualquier aviso que toque el usuario, entre las fechas que elijas. Sirve para promocionar, informar o explicar.</p>
   <div class="caja-recolector">
     <div class="campo">
       <label>Rótulo <span style="opacity:.55; text-transform:none;">(arriba del título)</span></label>
@@ -790,10 +818,16 @@
     <div class="progreso-txt" id="an-estado" style="margin-top:11px;"></div>
     <div id="lista-anuncios" style="margin-top:20px;"></div>
   </div>
-  <details class="plegada">
-  <summary><h2>Últimas carreras comparadas</h2></summary>
-  <div id="tabla-ultimas"><div class="estado">Cargando…</div></div>
-  </details>
+  </section>
+  <section class="sec" id="sec-inter" aria-hidden="true">
+    <div class="sec-cab"><h2>Interruptores</h2><button class="sec-x" onclick="cerrarSec()" aria-label="Cerrar">✕</button></div>
+    <p class="sec-res">Se prenden y apagan al instante, sin tener que publicar nada.</p>
+  <div class="caja-recolector">
+    <div id="lista-ajustes">
+      <div class="progreso-txt">Buscando…</div>
+    </div>
+  </div>
+  </section>
 
 </div>
 
@@ -1080,6 +1114,7 @@ async function verPronosticador(){
     const d = await r.json();
     if (!d.en_uso){
       est.textContent = 'No hay ninguno cargado: los usuarios no ven pronóstico.';
+      estadoBtn('sec-lea', 'falta', 'falta el pronosticador');
       return;
     }
     const m = d.medido || {};
@@ -1089,6 +1124,7 @@ async function verPronosticador(){
     if (d.ultimo_error) t += ` Último error (esa carrera quedó sin pronóstico): ${d.ultimo_error}.`;
     if (d.sin_traducir && d.sin_traducir.length) t += ` Sin traducir: ${d.sin_traducir.join(' · ')}.`;
     est.textContent = t;
+    estadoBtn('sec-lea', d.ultimo_error ? 'falta' : 'ok', d.ultimo_error ? 'una carrera dio error' : '');
   }catch(e){ est.textContent = 'No pude ver el pronosticador: ' + e.message; }
 }
 
@@ -1098,6 +1134,7 @@ async function cargarPronosticador(entrada){
   entrada.value = '';
   if (!archivo) return;
   msg.textContent = `Cargando ${archivo.name}…`;
+  estadoBtn('sec-lea', 'proceso', 'cargando…');
   const datos = new FormData();
   datos.append('archivo', archivo);
   try{
@@ -1105,7 +1142,7 @@ async function cargarPronosticador(entrada){
     const d = await r.json();
     msg.textContent = d.mensaje || d.error;
     verPronosticador();
-  }catch(e){ msg.textContent = 'No se pudo cargar: ' + e.message; }
+  }catch(e){ msg.textContent = 'No se pudo cargar: ' + e.message; verPronosticador(); }
 }
 
 async function cargarCopia(entrada){
@@ -1119,6 +1156,7 @@ async function cargarCopia(entrada){
   }
   const mb = (archivo.size / 1024 / 1024).toFixed(1);
   est.textContent = `Cargando ${archivo.name} (${mb} MB)… no cierres esta página.`;
+  estadoBtn('sec-copia', 'proceso', 'cargando la copia…');
   const datos = new FormData();
   datos.append('archivo', archivo);
   try{
@@ -1126,8 +1164,9 @@ async function cargarCopia(entrada){
                           {method:'POST', body: datos});
     const d = await r.json();
     est.textContent = d.mensaje || d.error;
+    estadoBtn('sec-copia', d.error ? 'falta' : 'ok', d.error ? 'la carga dio error' : '');
     verCopia();
-  }catch(e){ est.textContent = 'No se pudo cargar: ' + e.message; }
+  }catch(e){ est.textContent = 'No se pudo cargar: ' + e.message; estadoBtn('sec-copia', 'falta', 'la carga falló'); }
 }
 
 // ---------- Historico de años anteriores ----------
@@ -1157,6 +1196,9 @@ async function verHistorico(){
       estado = 'Fuera de horario. Vuelve a las ' + d.horario.split(' a ')[0] + '.';
     }
     document.getElementById('hist-estado').textContent = estado;
+    if (d.encendido && e.frenado_por_el_sitio) estadoBtn('sec-historico', 'falta', 'frenado: el sitio no respondió');
+    else if (d.encendido && d.en_horario && e.corriendo) estadoBtn('sec-historico', 'proceso', 'trabajando…');
+    else estadoBtn('sec-historico', 'ok', '');
 
     const anios = d.por_anio || [];
     document.getElementById('hist-anios').innerHTML = anios.length
@@ -1282,7 +1324,7 @@ function abrirGrupo(id){
 async function verLoQueViene(fresco){
   const est = document.getElementById('viene-estado');
   try{
-    if (fresco) est.textContent = 'Contando…';
+    if (fresco){ est.textContent = 'Contando…'; estadoBtn('lo-que-viene', 'proceso', 'contando…'); }
     const r = await fetch('/api/admin/lo-que-viene?clave=' + encodeURIComponent(clave)
                           + (fresco ? '&fresco=1' : ''));
     const d = await r.json();
@@ -1348,6 +1390,13 @@ async function verLoQueViene(fresco){
          : '');
     est.textContent = d.PARA_LEER || '';
     window._faltan = d.faltan;
+    // Color del boton: rojo si falta algo, con lo que falta en corto.
+    const notas = [];
+    if (t.cargadas < t.carreras) notas.push((t.carreras - t.cargadas) + ' sin cargar');
+    if (t.con_pronostico < t.carreras) notas.push((t.carreras - t.con_pronostico) + ' sin pronóstico');
+    if (faltanTab > 0) notas.push(faltanTab + ' tabuladas');
+    if (paraTraer.length) notas.push(paraTraer.length + ' para traer');
+    estadoBtn('lo-que-viene', notas.length ? 'falta' : 'ok', notas.length ? 'faltan: ' + notas.join(' · ') : '');
   }catch(e){ est.textContent = 'No se pudo contar: ' + e.message; }
 }
 
@@ -1372,6 +1421,7 @@ async function traerAhora(i, tipo, url){
 async function traerTodo(){
   const lista = (window._faltan || []).map((f, i) => ({...f, i})).filter(f => f.tipo !== 'debutante');
   let bien = 0;
+  estadoBtn('lo-que-viene', 'proceso', 'trayendo ' + lista.length + '…');
   for (const f of lista){                // DE A UNO, como todo lo demás
     if (await traerAhora(f.i, f.tipo, f.url)) bien++;
   }
@@ -1482,6 +1532,9 @@ async function verTransmisiones(){
     const hs = d.hipodromos || [];
     const con = hs.filter(h => h.video).length;
     const sin = hs.filter(h => h.modo === 'no').length;
+    const sinLink = hs.filter(h => !h.video && h.modo !== 'no');
+    estadoBtn('sec-tv', sinLink.length ? 'falta' : 'ok',
+              sinLink.length ? 'falta el link: ' + sinLink.map(h => h.hipodromo).join(', ') : '');
 
     document.getElementById('chips-tv').innerHTML = `
       <div class="chip-dato"><b>${con}</b>con transmisión</div>
@@ -2003,6 +2056,7 @@ async function verEstadoAvisos(){
       <div class="chip-dato"><b>${d.caballos_seguidos}</b>seguidos</div>
       <div class="chip-dato"><b>${d.avisos_enviados}</b>avisos enviados</div>
       <div class="chip-dato"><b>${d.claves_cargadas ? 'Sí' : 'NO'}</b>claves cargadas</div>`;
+    estadoBtn('sec-avisos', d.claves_cargadas ? 'ok' : 'falta', d.claves_cargadas ? '' : 'faltan las claves');
   }catch(e){}
 }
 
@@ -2087,6 +2141,38 @@ async function verEstado(){
 }
 
 
+// ---------- Panel en una pantalla (12/12/2026) ----------
+// Abrir pone el nombre en la direccion (#...): asi el boton "atras" del
+// celular cierra la seccion en vez de salir del panel, y el aviso de la
+// noche (/admin#lo-que-viene) abre directo "Lo que viene".
+function abrirSec(id){
+  if (location.hash !== '#' + id) location.hash = id; else mostrarSec();
+}
+function cerrarSec(){
+  if (location.hash) history.back(); else mostrarSec();
+}
+function mostrarSec(){
+  const id = location.hash.slice(1);
+  document.querySelectorAll('.sec').forEach(s => {
+    const si = s.id === id;
+    s.classList.toggle('abierta', si);
+    s.setAttribute('aria-hidden', si ? 'false' : 'true');
+  });
+  document.body.classList.toggle('con-sec', !!document.querySelector('.sec.abierta'));
+}
+window.addEventListener('hashchange', mostrarSec);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') cerrarSec(); });
+// estado: 'ok' (naranja) · 'falta' (rojo) · 'proceso' (azul que late)
+function estadoBtn(id, estado, nota){
+  const b = document.getElementById('bt-' + id);
+  if (!b) return;
+  b.classList.toggle('falta', estado === 'falta');
+  b.classList.toggle('proceso', estado === 'proceso');
+  const n = document.getElementById('nota-' + id);
+  if (n) n.textContent = nota || '';
+}
+
+mostrarSec();
 cargar();
 cargarHipodromosDelDia();
 verEstadoAvisos();
