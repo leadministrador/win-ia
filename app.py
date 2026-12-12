@@ -8717,6 +8717,12 @@ def _rankear_con_aprendido(M, participantes, contexto, fecha):
         corr = dict(p)
         if not corr.get("peso_corporal") and corr.get("peso_corporal_oficial"):
             corr["peso_corporal"] = corr["peso_corporal_oficial"]
+        # 12/12/2026: el programa trae al aprendiz con lo que descarga
+        # ("Mansilla Gonzalo L. - 4") y el historico lo guarda sin eso
+        # ("Mansilla Gonzalo L."). Sin sacarlo, no lo encuentra y el modelo
+        # cree que ese jockey nunca corrio. Solo para buscarlo: la pantalla
+        # sigue mostrando el "- 4" (corr es una copia).
+        corr["jockey"] = re.sub(r"\s+-\s*\d+\s*$", "", str(corr.get("jockey") or "")).strip()
         v = _variables_del_corredor(corr, carrera, dia, pesos_carrera, fichas.get(p.get("perfil")), pasado)
         r = _pron_aplicar(M, _pron_entrada(M, v))
         valor = r[-1] if clas else r
