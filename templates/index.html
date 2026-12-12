@@ -2222,6 +2222,31 @@ function cerrarAvisoCuenta(){
 }
 
 // Cuando los datos oficiales tardan: se le explica y se le da el botón.
+// Reintento automatico (12/12/2026, Leandro: "como un F5 automatico"):
+// si algo falla, se vuelve a pedir solo, hasta 3 veces (a los 5, 10 y 20 s),
+// mostrando la cuenta. Nunca si falta cuenta o pago, o si el dato no existe:
+// ahi reintentar no cambia nada. Si el usuario se fue a otra cosa (ya no
+// esta la cuenta en pantalla), no se reintenta.
+const REINTENTOS_SEG = [5, 10, 20];
+const _reintentos = {};
+function reintentarSolo(clave, caja, mensaje, e, volver){
+  if (!caja || (e && (e.necesitaCuenta || e.necesitaPagar || e.noExiste || e.sinDatos || e.sinCelular))) return false;
+  const n = _reintentos[clave] || 0;
+  if (n >= REINTENTOS_SEG.length){ _reintentos[clave] = 0; return false; }
+  _reintentos[clave] = n + 1;
+  let seg = REINTENTOS_SEG[n];
+  caja.innerHTML = estadoMsg(`${mensaje} Vuelvo a probar solo en <b class="cuenta-reintento">${seg}</b> s (intento ${n + 1} de ${REINTENTOS_SEG.length})…`);
+  const t = setInterval(()=>{
+    const b = caja.querySelector('.cuenta-reintento');
+    if (!b){ clearInterval(t); return; }
+    seg--;
+    b.textContent = seg;
+    if (seg <= 0){ clearInterval(t); volver(); }
+  }, 1000);
+  return true;
+}
+function reintentoOk(clave){ _reintentos[clave] = 0; }
+
 function avisoLento(mensaje, queHacer){
   return `<div class="aviso-lento">
     <div class="al-icono">⏱</div>
@@ -2371,10 +2396,12 @@ async function cargarCalendario(){
     btnCal.onclick = abrirBuscadorCarrera;
     grid.parentElement.appendChild(btnCal);
 
+    reintentoOk('cal');
     if (data.aviso){
       grid.innerHTML += estadoMsg(data.aviso, true);
     }
   }catch(e){
+    if (reintentarSolo('cal', grid, 'No se pudo cargar el calendario.', e, cargarCalendario)) return;
     grid.innerHTML = estadoMsg('No se pudo cargar el calendario oficial. ' + e.message, true);
   }
 }
@@ -2497,8 +2524,10 @@ async function elegirHip(h, itemEl){
         '<span class="cuadro" style="background:var(--pergamino-2)"></span>Ya se corrió';
       gridC.appendChild(ref);
     }
+    reintentoOk('hip');
     if (data.aviso){ gridC.innerHTML += estadoMsg(data.aviso, true); }
   }catch(e){
+    if (reintentarSolo('hip', gridC, 'No se pudo cargar la reunión.', e, ()=>elegirHip(h, itemEl))) return;
     gridC.innerHTML = estadoMsg('No se pudo cargar la reunión. ' + e.message, true);
   }
 }
@@ -2527,6 +2556,7 @@ async function elegirCarrera(c, itemEl){
   try{
     const url = `/api/carrera?url=${encodeURIComponent(meetingUrlElegida)}&numero=${c.numero}`;
     carreraData = await apiGet(url);
+    reintentoOk('car');
 
     // Completar el título con lo que devolvió el servidor.
     const extra = [
@@ -2541,6 +2571,7 @@ async function elegirCarrera(c, itemEl){
     }
   }catch(e){
     ocultarBarra();
+    if (reintentarSolo('car', list, 'No se pudo cargar la carrera.', e, ()=>elegirCarrera(c, itemEl))) return;
     if (e.necesitaCuenta || e.necesitaPagar){
       list.innerHTML = e.necesitaPagar
         ? invitacionPagar(e.message) : invitacionCuenta(e.message);
@@ -2653,7 +2684,9 @@ async function elegirCarrera(c, itemEl){
     porPista = analisis.por_pista || [];
     pintarRankingPista();
     renderPronostico(analisis.ranking || [], analisis);
+    reintentoOk('pron');
   }catch(e){
+    if (reintentarSolo('pron', pron, 'No se pudo calcular el pronóstico.', e, ()=>elegirCarrera(c, itemEl))) return;
     pron.innerHTML = estadoMsg('No se pudo calcular el pronóstico. ' + e.message, true);
   }finally{
     ocultarBarra();
