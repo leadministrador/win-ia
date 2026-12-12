@@ -8129,6 +8129,13 @@ COLUMNAS_TABLA = [
     "campana_corridas", "campana_ganadas", "campana_puesto_prom",
     "ultimas5_puesto_prom", "ultimo_puesto", "dias_desde_ultima",
     "veces_esta_distancia",
+    # 12/12/2026 (Leandro: "quiero todos los datos"): siempre con carreras
+    # ANTERIORES. Pago y velocidad salen de la campaña de la ficha; los
+    # cuerpos, del historico.
+    "ultimo_pago", "pago_prom_ult5",
+    "velocidad_ult", "velocidad_prom_ult3",
+    "categoria_ult", "kilos_ult", "kilos_cambio", "cambio_jockey",
+    "cuerpos_ult", "cuerpos_prom",
     "puesto", "gano",
 ]
 QUIENES_TABLA = ("jockey", "entrenador", "caballeriza", "padre", "madre")
@@ -8171,9 +8178,78 @@ def _ficha_para_tabla(fila):
     except (json.JSONDecodeError, TypeError, AttributeError):
         pass
     camp.sort(key=lambda x: x[0])
+    # 12/12/2026: lo demas que guarda la ficha de cada carrera vieja.
+    ext = []
+    try:
+        for c in json.loads(fila["carreras"] or "[]") or []:
+            f = _fecha_de(c.get("fecha"))
+            if not f:
+                continue
+            dist, seg = _numero_o_nada(c.get("distancia")), _tiempo_a_segundos(c.get("tiempo"))
+            ext.append((f, _numero_o_nada(c.get("pago")),
+                        round(dist / seg, 3) if dist and seg else None,
+                        (c.get("categoria") or "").strip(),
+                        _numero_o_nada(c.get("kilos")),
+                        _jockey_sin_descargo(c.get("jockey"))))
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        pass
+    ext.sort(key=lambda x: x[0])
     return {"sexo": datos.get("sexo") or "", "padre": datos.get("padre") or "",
             "madre": datos.get("madre") or "",
-            "nacimiento": _fecha_de(datos.get("nacimiento")), "campana": camp}
+            "nacimiento": _fecha_de(datos.get("nacimiento")), "campana": camp,
+            "ext": ext}
+
+
+def _tiempo_a_segundos(t):
+    """1'11"58/100 -> 71.58 · 58"40/100 -> 58.4. None si no se entiende."""
+    m = re.match(r"""^\s*(?:(\d+)')?\s*(\d+)"\s*(?:(\d+)\s*/\s*(\d+))?""", str(t or ""))
+    if not m:
+        return None
+    seg = int(m.group(1) or 0) * 60 + int(m.group(2))
+    if m.group(3) and m.group(4) and int(m.group(4)):
+        seg += int(m.group(3)) / int(m.group(4))
+    return seg or None
+
+
+def _jockey_sin_descargo(j):
+    """"Mansilla Gonzalo L. - 4" -> "Mansilla Gonzalo L." (el aprendiz y lo que descarga)."""
+    return re.sub(r"\s+-\s*\d+\s*$", "", str(j or "")).strip()
+
+
+SEXO_TABULADA = {"M": "Macho", "H": "Hembra"}
+
+
+def _distancias_al_ganador(corredores):
+    """[(corredor, cuerpos al ganador)] de los que llegaron, en orden.
+    Se corta donde falta un dato de cuerpos (como en el ranking por pista)."""
+    llegaron = []
+    for p in corredores:
+        try:
+            llegaron.append((int(p.get("puesto")), p))
+        except (TypeError, ValueError):
+            continue
+    llegaron.sort(key=lambda t: t[0])
+    out, suma = [], 0.0
+    for i, (_, p) in enumerate(llegaron):
+        if i:
+            v = _cuerpos_a_numero(p.get("cuerpos"))
+            if v is None:
+                break
+            suma += v
+        out.append((p, suma))
+    return out if len(out) >= 2 else []
+
+
+def _sumar_cuerpos_caballo(pasado, corredores):
+    """Suma, cantidad y ultimo de los cuerpos al ganador de cada caballo.
+    Clave ("cu", caballo): no choca con las demas de "pasado"."""
+    for p, d in _distancias_al_ganador(corredores):
+        c = pasado.get(("cu", _clave_caballo(p)))
+        if c is None:
+            c = pasado[("cu", _clave_caballo(p))] = array("d", (0.0, 0.0, 0.0))
+        c[0] += d
+        c[1] += 1
+        c[2] = d
 
 
 def _variables_del_corredor(corr, carrera, fecha, pesos_carrera, ficha, pasado):
@@ -8201,6 +8277,11 @@ def _variables_del_corredor(corr, carrera, fecha, pesos_carrera, ficha, pasado):
     nac = (ficha or {}).get("nacimiento")
     if nac and fecha:
         v["edad"] = round((fecha - nac).days / 365.25, 2)
+    # 12/12/2026: sin ficha, la edad y el sexo que trae la tabulada/programa.
+    if not v["sexo"]:
+        v["sexo"] = SEXO_TABULADA.get(str(corr.get("sexo_tabla") or "").strip().upper(), "")
+    if v["edad"] is None:
+        v["edad"] = _numero_o_nada(corr.get("edad"))
     nombres = {"jockey": corr.get("jockey"), "entrenador": corr.get("entrenador"),
                "caballeriza": corr.get("caballeriza"),
                "padre": (ficha or {}).get("padre"), "madre": (ficha or {}).get("madre")}
@@ -8221,6 +8302,26 @@ def _variables_del_corredor(corr, carrera, fecha, pesos_carrera, ficha, pasado):
         "veces_esta_distancia": (sum(1 for c in antes if dist and c[2] == dist)
                                  if ficha else None),
     })
+    # 12/12/2026: pago, velocidad, categoria, kilos y jockey de sus carreras ANTERIORES.
+    ext = [c for c in (ficha or {}).get("ext", []) if fecha and c[0] < fecha]
+    pagos = [c[1] for c in ext if c[1]]
+    vels = [c[2] for c in ext if c[2]]
+    kilos_ult = next((c[4] for c in reversed(ext) if c[4]), None)
+    pc = v["peso_corporal"]
+    jockey_hoy = _jockey_sin_descargo(corr.get("jockey"))
+    v.update({
+        "ultimo_pago": pagos[-1] if pagos else None,
+        "pago_prom_ult5": round(sum(pagos[-5:]) / len(pagos[-5:]), 2) if pagos else None,
+        "velocidad_ult": vels[-1] if vels else None,
+        "velocidad_prom_ult3": round(sum(vels[-3:]) / len(vels[-3:]), 3) if vels else None,
+        "categoria_ult": ext[-1][3] if ext else "",
+        "kilos_ult": kilos_ult,
+        "kilos_cambio": round(pc - kilos_ult, 1) if pc and kilos_ult else None,
+        "cambio_jockey": (1 if jockey_hoy != ext[-1][5] else 0) if ext and jockey_hoy and ext[-1][5] else None,
+    })
+    cu = pasado.get(("cu", _clave_caballo(corr)))
+    v["cuerpos_ult"] = round(cu[2], 2) if cu and cu[1] else None
+    v["cuerpos_prom"] = round(cu[0] / cu[1], 2) if cu and cu[1] else None
     return v
 
 
@@ -8251,7 +8352,7 @@ def _tabla_para_aprender(solo_primeros=False):
     con = db()
     con_fichas = db()
     pasado = {}
-    dia_actual, para_sumar = None, []
+    dia_actual, para_sumar, para_cuerpos = None, [], []
     try:
         filas = con.execute("""
             SELECT url, numero, fecha, hipodromo, distancia, pista, estado, participantes
@@ -8268,7 +8369,9 @@ def _tabla_para_aprender(solo_primeros=False):
                     c = pasado.setdefault(clave, [0, 0])
                     c[0] += 1
                     c[1] += gano
-                dia_actual, para_sumar = fecha, []
+                for corredores_dia in para_cuerpos:
+                    _sumar_cuerpos_caballo(pasado, corredores_dia)
+                dia_actual, para_sumar, para_cuerpos = fecha, [], []
             try:
                 corredores = json.loads(f["participantes"]) or []
             except (json.JSONDecodeError, TypeError):
@@ -8281,6 +8384,7 @@ def _tabla_para_aprender(solo_primeros=False):
                     continue       # sin puesto (retirado, no termino)
             if len(con_puesto) < 2 or not any(pu == 1 for _, pu in con_puesto):
                 continue
+            para_cuerpos.append(corredores)
             perfiles = [p.get("perfil") for p, _ in con_puesto if p.get("perfil")]
             fichas = {}
             if perfiles:
@@ -8535,7 +8639,8 @@ def _pasado_para_pronosticar(dia):
             sangre[f["perfil"]] = (d.get("padre") or "", d.get("madre") or "")
         pasado = {}
         for f in con.execute("SELECT participantes, pista, estado FROM historico "
-                             "WHERE participantes IS NOT NULL AND fecha < ?", (clave,)):
+                             "WHERE participantes IS NOT NULL AND fecha < ? "
+                             "ORDER BY fecha", (clave,)):
             try:
                 corredores = json.loads(f["participantes"]) or []
             except (json.JSONDecodeError, TypeError):
@@ -8543,6 +8648,8 @@ def _pasado_para_pronosticar(dia):
             # Ranking por pista (pedido por Leandro 04/12/2026): en la MISMA
             # lectura, asi no se suma otra lectura entera de la base.
             _sumar_cuerpos(pasado, corredores, f["pista"], f["estado"])
+            # 12/12/2026: cuerpos al ganador de cada caballo (ultimo y promedio).
+            _sumar_cuerpos_caballo(pasado, corredores)
             for p in corredores:
                 try:
                     gano = 1 if int(p.get("puesto")) == 1 else 0
@@ -8722,7 +8829,7 @@ def _rankear_con_aprendido(M, participantes, contexto, fecha):
         # ("Mansilla Gonzalo L."). Sin sacarlo, no lo encuentra y el modelo
         # cree que ese jockey nunca corrio. Solo para buscarlo: la pantalla
         # sigue mostrando el "- 4" (corr es una copia).
-        corr["jockey"] = re.sub(r"\s+-\s*\d+\s*$", "", str(corr.get("jockey") or "")).strip()
+        corr["jockey"] = _jockey_sin_descargo(corr.get("jockey"))
         v = _variables_del_corredor(corr, carrera, dia, pesos_carrera, fichas.get(p.get("perfil")), pasado)
         r = _pron_aplicar(M, _pron_entrada(M, v))
         valor = r[-1] if clas else r
