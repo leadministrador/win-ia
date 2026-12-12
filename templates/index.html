@@ -1767,6 +1767,33 @@
     0%,60%,100%{ transform:rotate(0); } 15%{ transform:rotate(14deg); }
     30%{ transform:rotate(-12deg); } 45%{ transform:rotate(6deg); }
   }
+
+  /* ===== ASPECTO (Leandro, 12/12/2026, opción "a"): el mismo naranja de la
+     marca, letras más grandes y movimiento. Solo la pantalla: el ícono y el
+     color de la app instalada NO se tocan (el 18/10 cambiarlos apagó los
+     avisos en los celulares). ===== */
+  /* MEDIDO en la pantalla: los títulos y el % ya eran grandes (28-42 px);
+     se agrandan los textos chicos (14-15 px) y los nombres. */
+  .pron-nombre, .carrera-item .tit, .comp-nombre{ font-size:21px; }
+  .ver-motivos, .fecha-chip .mes, .marca-hoy, .step-label, .eyebrow,
+  .carrera-item .num, .carrera-item .dist, .comp-jinete, .motivo{ font-size:16.5px; }
+  html body h4{ font-size:17px; }
+  .estado-msg{ font-size:17px; }
+  /* Movimiento: las tarjetas aparecen suaves, el pronóstico entra de a uno,
+     lo que se toca se achica un poquito y la fecha de HOY late. */
+  .card{ animation:aparecer .45s ease both; }
+  .pron-row{ animation:entra-pron .45s ease both; }
+  .pron-row:nth-child(2){ animation-delay:.08s; } .pron-row:nth-child(3){ animation-delay:.16s; }
+  .pron-row:nth-child(4){ animation-delay:.24s; } .pron-row:nth-child(5){ animation-delay:.32s; }
+  @keyframes entra-pron{ from{ opacity:0; transform:translateX(-16px); } to{ opacity:1; transform:none; } }
+  .carrera-item, .comp-item, .fecha-chip{ transition:transform .15s ease, box-shadow .15s ease; }
+  .carrera-item:active, .comp-item:active, .fecha-chip:active, button:active{ transform:scale(.97); }
+  .fecha-chip.hoy{ animation:latir-hoy 2.2s ease-in-out infinite; }
+  @keyframes latir-hoy{ 50%{ box-shadow:0 0 0 6px rgba(22,135,74,.20); } }
+  @media (prefers-reduced-motion: reduce){
+    .card, .pron-row, .fecha-chip.hoy{ animation:none; }
+    .carrera-item, .comp-item, .fecha-chip{ transition:none; }
+  }
 </style>
 </head>
 <body>
