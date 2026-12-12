@@ -1675,571 +1675,8 @@ def guardar_pesos(pesos):
     con.close()
 
 
-def score_horse(h, context, pesos=None):
-    # Puntaje transparente. Solo usa datos detectados o cargados.
-    P = pesos if pesos is not None else cargar_pesos()
-    score, reasons = 50.0, []
-    acts = h.get("actuaciones", [])
-    campaign = h.get("campana", "").lower()
-    detail = h.get("detalle", "").lower()
-
-    # La campaña puede venir de dos lados: de la ficha del caballo, o del
-    # programa de la carrera. Se toma la que esté disponible.
-    nums = h.get("campana_nums") or []
-    if len(nums) >= 4 and not h.get("corridas"):
-        # [corridas, 1os, 2os, 3os, 4os, 5os, NP]
-        h = dict(h)
-        h["corridas"] = nums[0]
-        h["victorias"] = nums[1]
-        h["podios"] = nums[1] + nums[2] + nums[3]
-
-    # Estos dos suman puntaje pero NO se anuncian: los cumple casi cualquier
-    # caballo con campaña, y como motivo no le dicen nada al usuario.
-    if acts:
-        score += min(14, len(acts) * P["campana_disponible"])
-    if "ganador" in campaign or "ganadora" in campaign:
-        score += P["registra_victorias"]
-    corridas = h.get("corridas")
-    es_debutante = (corridas == 0) if isinstance(corridas, int) else (not acts)
-    if "debut" in campaign or es_debutante:
-        score += 1
-        reasons.append("debuta o tiene historial limitado")
-    elif isinstance(corridas, int) and corridas > 0:
-        # Premia la experiencia, con tope.
-        score += min(8, corridas * 0.7)
-        reasons.append(f"{corridas} carreras corridas")
-    # Como le fue EN ESTE hipodromo, no solo si corrio en uno grande.
-    # Antes sumaba puntos por haber corrido en Palermo o San Isidro,
-    # sin mirar el resultado. Eso no distinguia a nadie.
-    hip_hoy = normalize_text(context.get("hipodromo", ""))
-    if hip_hoy and h.get("carreras"):
-        aca = [c for c in h.get("carreras", [])
-               if c.get("puesto")
-               and normalize_text(c.get("hipodromo", "")) == hip_hoy]
-        if len(aca) >= 2:
-            entro = sum(1 for c in aca if c["puesto"] <= 3)
-            if entro >= len(aca) * 0.5:
-                score += P["hipodromos_principales"]
-                reasons.append(
-                    f"en esta pista entró {entro} de {len(aca)} veces")
-            elif entro == 0:
-                score -= P["hipodromos_principales"] * 0.7
-                reasons.append("en esta pista todavía no entró entre los tres")
-    elif any(x in campaign for x in ["palermo","san isidro","la plata"]):
-        # Respaldo: si no hay campaña cargada, lo de antes.
-        score += P["hipodromos_principales"] * 0.4
-        reasons.append("experiencia en hipódromos principales")
-    # Peso relativo al resto de la carrera (no un umbral fijo).
-    peso_propio = _to_float(h.get("peso"))
-    pesos_carrera = [
-        _to_float(x.get("peso"))
-        for x in context.get("participantes", [])
-        if _to_float(x.get("peso")) is not None
-    ]
-    if peso_propio is not None and len(pesos_carrera) >= 2:
-        promedio = sum(pesos_carrera) / len(pesos_carrera)
-        diferencia = promedio - peso_propio
-        if diferencia >= 1.5:
-            score += P["peso_liviano"]
-            reasons.append(f"lleva {diferencia:.1f} kg menos que el promedio de la carrera")
-        elif diferencia <= -1.5:
-            score += P["peso_pesado"]
-            reasons.append(f"lleva {abs(diferencia):.1f} kg más que el promedio de la carrera")
-
-    # Victorias y podios: si vienen contados de la ficha se usan directo;
-    # si no, se intentan leer del texto de las actuaciones.
-    if h.get("corridas") is not None:
-        victorias = h.get("victorias", 0)
-        podios = h.get("podios", 0)
-    else:
-        victorias = len(re.findall(r"\b1\s*[º°]", " ".join(acts)))
-        podios = len(re.findall(r"\b[123]\s*[º°]", " ".join(acts)))
-    if victorias:
-        score += min(10, victorias * P["victoria_reciente"])
-        reasons.append(f"{victorias} victoria(s) en su campaña")
-    if podios > victorias:
-        score += min(6, (podios - victorias) * P["podio_reciente"])
-        reasons.append(f"{podios} llegada(s) entre los tres primeros")
-
-    # Pista exigente: se premia el antecedente en ESE estado.
-    # El dato correcto esta en cada carrera de la campana (campo 'estado'),
-    # NO en la frase resumen, donde nunca figura el tipo de piso.
-    estado_dia = context.get("estado") or context.get("pista_dia") or ""
-    if estado_dia:
-        clave_estado = normalize_text(estado_dia)
-        PARECIDOS = {
-            "pesada": ["barrosa", "humeda"],
-            "barrosa": ["pesada", "humeda"],
-            "humeda": ["pesada", "barrosa"],
-            "liviana": ["normal"],
-            "normal": ["liviana"],
-        }
-
-        # Como le fue en ese estado de pista, y en los parecidos.
-        exactas, parecidas = [], []
-        for c in h.get("carreras", []):
-            est = normalize_text(c.get("estado_txt") or c.get("estado") or "")
-            if not est or not c.get("puesto"):
-                continue
-            if est == clave_estado:
-                exactas.append(c["puesto"])
-            elif est in PARECIDOS.get(clave_estado, []):
-                parecidas.append(c["puesto"])
-
-        def rinde_bien(puestos):
-            # Entro entre los tres primeros en al menos un tercio de esas salidas.
-            if not puestos:
-                return False
-            return sum(1 for p in puestos if p <= 3) >= max(1, len(puestos) / 3)
-
-        if exactas:
-            if rinde_bien(exactas):
-                score += P["pista_compatible"]
-                reasons.append(
-                    f"corrió {len(exactas)} vez/veces en pista {estado_dia.lower()} y anduvo bien")
-            else:
-                score -= P["pista_compatible"] * 0.6
-                reasons.append(
-                    f"corrió {len(exactas)} vez/veces en pista {estado_dia.lower()} sin buen resultado")
-        elif parecidas and rinde_bien(parecidas):
-            score += P["pista_compatible"] * 0.5
-            reasons.append(f"anduvo bien en pista parecida a {estado_dia.lower()}")
-
-        # Respaldo: si no hay campana cargada, se mira la frase resumen.
-        elif not h.get("carreras"):
-            if clave_estado in normalize_text(campaign + " " + detail):
-                score += P["pista_compatible"] * 0.5
-                reasons.append(f"antecedente en pista {estado_dia.lower()}")
-
-    # Viento en contra: castiga a los que llevan más peso que el promedio.
-    if context.get("viento") == "En contra" and peso_propio is not None:
-        if pesos_carrera and peso_propio > (sum(pesos_carrera)/len(pesos_carrera)):
-            score += P["peso_pesado"] * 0.6
-            reasons.append("viento en contra y lleva peso por encima del promedio")
-
-    # Césped: es una superficie muy distinta, el que nunca corrió ahí arranca en desventaja.
-    if normalize_text(context.get("pista", "")).startswith("cesped"):
-        en_cesped = [c for c in h.get("carreras", [])
-                     if "cesped" in normalize_text(c.get("pista_txt") or c.get("pista") or "")]
-        if h.get("carreras") and not en_cesped:
-            score -= P["pista_compatible"] * 0.5
-            reasons.append("nunca corrió en césped")
-        elif en_cesped:
-            score += P["pista_compatible"] * 0.4
-            reasons.append(f"tiene {len(en_cesped)} carrera(s) en césped")
-
-    # --- Datos del programa: forma reciente, descanso y efectividad ---
-    # Vienen de la tabla que publica el Stud Book antes de cada carrera.
-
-    # "8 últimas": los numeros son los puestos, del mas reciente al mas viejo.
-    forma = h.get("forma", "")
-    if forma:
-        puestos_recientes = [int(x) for x in re.findall(r"\d", forma)][:6]
-        if puestos_recientes:
-            buenos = sum(1 for p in puestos_recientes if p <= 3)
-            if buenos >= len(puestos_recientes) * 0.6:
-                score += P["podio_reciente"] * 2
-                reasons.append(
-                    f"viene fino: {buenos} de sus últimas {len(puestos_recientes)} entre los tres primeros")
-            elif buenos == 0:
-                score -= P["podio_reciente"] * 1.5
-                reasons.append("no entra entre los tres primeros hace varias salidas")
-            # La ultima carrera pesa mas que las anteriores.
-            if puestos_recientes[0] == 1:
-                score += P["victoria_reciente"] * 0.8
-                reasons.append("ganó su última carrera")
-
-    # Días sin correr: muy poco descanso o demasiado, los dos restan.
-    dias = h.get("dias_sin_correr")
-    if isinstance(dias, int):
-        if dias < 10:
-            score -= 2
-            reasons.append(f"corrió hace apenas {dias} días")
-        elif 15 <= dias <= 45:
-            score += 3
-            reasons.append(f"descanso justo: {dias} días")
-        elif dias > 120:
-            score -= 4
-            reasons.append(f"hace {dias} días que no corre")
-
-    # Efectividad: el porcentaje de carreras ganadas que publica el sitio.
-    efec = h.get("efectividad", "")
-    if efec:
-        try:
-            valor = float(efec.replace("%", "").replace(",", "."))
-            if valor >= 30:
-                score += 6
-                reasons.append(f"gana el {efec} de las carreras que corre")
-            elif valor >= 15:
-                score += 3
-                reasons.append(f"efectividad del {efec}")
-        except ValueError:
-            pass
-
-    # --- Jockey, entrenador y caballeriza ---
-    # El sitio publica cuántas corrió y cuántas ganó cada uno, en el año y
-    # en ESE hipódromo. Lo del hipódromo pesa distinto porque dice cómo le
-    # va en esa pista.
-    def sumar_rendimiento(clave, titulo, peso_gana, peso_pista=None):
-        nonlocal score
-        r = h.get("clave_no_existe") if False else h.get(clave)
-        if not r:
-            return
-        # Rendimiento del año
-        pct = r.get("pct_anio", 0)
-        corridas = r.get("corridas_anio", 0)
-        if corridas >= 10:
-            if pct >= 18:
-                score += peso_gana
-                reasons.append(f"{titulo} gana el {pct}% este año")
-            elif pct >= 10:
-                score += peso_gana * 0.5
-                reasons.append(f"{titulo} gana el {pct}% este año")
-            elif pct == 0:
-                # Arranca sin castigo: el peso vale 0 hasta que el
-                # aprendizaje diga otra cosa.
-                score -= P["jockey_sin_ganar"]
-                if P["jockey_sin_ganar"] > 0:
-                    reasons.append(f"{titulo} no ganó ninguna en {corridas} salidas")
-
-        # Rendimiento en ese hipódromo
-        if peso_pista and r.get("corridas_hip", 0) >= 8:
-            pct_h = r.get("pct_hip", 0)
-            if pct_h >= 18:
-                score += peso_pista
-                reasons.append(
-                    f"{titulo} gana el {pct_h}% en {r.get('hipodromo','esa pista')}")
-
-    sumar_rendimiento("rend_jockey", "el jockey",
-                      P["jockey_ganador"], P["jockey_en_esa_pista"])
-    sumar_rendimiento("rend_entrenador", "el entrenador",
-                      P["entrenador_ganador"])
-    sumar_rendimiento("rend_caballeriza", "la caballeriza",
-                      P["caballeriza_ganadora"])
-
-    # --- Peso corporal del animal ---
-    # Lo carga el admin el dia de la carrera. Un caballo muy por debajo o
-    # muy por encima del promedio de SU carrera suele rendir distinto.
-    mio = _to_float(h.get("peso_corporal_oficial"))
-    if mio:
-        cuerpos = [
-            _to_float(x.get("peso_corporal_oficial"))
-            for x in context.get("participantes", [])
-            if _to_float(x.get("peso_corporal_oficial"))
-        ]
-        if len(cuerpos) >= 3:
-            promedio = sum(cuerpos) / len(cuerpos)
-            dif = mio - promedio
-            if dif >= 25:
-                score += P["peso_corporal"]
-                reasons.append(f"pesa {int(dif)} kg más que el promedio de la carrera")
-            elif dif <= -25:
-                score -= P["peso_corporal"]
-                reasons.append(f"pesa {int(abs(dif))} kg menos que el promedio de la carrera")
-
-    # --- Posicion de largada ---
-    # Se compara el numero que lleva HOY con como le fue las veces que
-    # largo desde cerca de ahi. No es lo mismo salir por adentro que por
-    # afuera, y cada caballo tiene su historia.
-    numero_hoy = h.get("numero")
-    if numero_hoy and h.get("carreras"):
-        cercanas, lejanas = [], []
-        for c in h.get("carreras", []):
-            n = c.get("numero")
-            try:
-                n = int(str(n).strip())
-            except (TypeError, ValueError):
-                continue
-            if not c.get("puesto"):
-                continue
-            # "Cerca" es hasta dos numeros de diferencia.
-            if abs(n - int(numero_hoy)) <= 2:
-                cercanas.append(c["puesto"])
-            else:
-                lejanas.append(c["puesto"])
-
-        if len(cercanas) >= 2:
-            prom_cerca = sum(cercanas) / len(cercanas)
-            entro = sum(1 for p in cercanas if p <= 3)
-            if entro >= len(cercanas) * 0.5:
-                score += P["largada_favorable"]
-                reasons.append(
-                    f"largando cerca del {numero_hoy} entró {entro} de {len(cercanas)} veces")
-            elif lejanas:
-                prom_lejos = sum(lejanas) / len(lejanas)
-                if prom_cerca > prom_lejos + 1.5:
-                    score -= P["largada_favorable"] * 0.7
-                    reasons.append(
-                        f"largando cerca del {numero_hoy} le fue peor que desde otros lugares")
-
-    # --- De dia o de noche ---
-    # Se deduce de la hora de la carrera. Hay caballos que rinden distinto
-    # con luz artificial.
-    hora_carrera = context.get("hora", "")
-    if hora_carrera and h.get("carreras"):
-        def es_de_noche(hhmm):
-            try:
-                return int(str(hhmm).split(":")[0]) >= 19
-            except (ValueError, IndexError):
-                return None
-
-        noche_hoy = es_de_noche(hora_carrera)
-        if noche_hoy is not None:
-            iguales = []
-            for c in h.get("carreras", []):
-                n = es_de_noche(c.get("hora", ""))
-                if n is None or not c.get("puesto"):
-                    continue
-                if n == noche_hoy:
-                    iguales.append(c["puesto"])
-            if len(iguales) >= 3:
-                entro = sum(1 for p in iguales if p <= 3)
-                cuando = "de noche" if noche_hoy else "de día"
-                if entro >= len(iguales) * 0.5:
-                    score += P["horario_favorable"]
-                    reasons.append(f"corriendo {cuando} entró {entro} de {len(iguales)} veces")
-                elif entro == 0:
-                    score -= P["horario_favorable"] * 0.7
-                    reasons.append(f"corriendo {cuando} no entró entre los tres primeros")
-
-    # --- Distancia ---
-    # No es lo mismo un caballo de 1000 metros que uno de 2000. Se mira
-    # como le fue en distancias PARECIDAS a la de hoy.
-    dist_hoy = _to_float(context.get("distancia"))
-    if dist_hoy and h.get("carreras"):
-        cercanas, lejanas = [], []
-        for c in h.get("carreras", []):
-            d = _to_float(c.get("distancia"))
-            if not d or not c.get("puesto"):
-                continue
-            # "Parecida" es hasta 200 metros de diferencia.
-            if abs(d - dist_hoy) <= 200:
-                cercanas.append(c["puesto"])
-            else:
-                lejanas.append(c["puesto"])
-
-        if len(cercanas) >= 2:
-            entro = sum(1 for p in cercanas if p <= 3)
-            metros = int(dist_hoy)
-            if entro >= len(cercanas) * 0.5:
-                score += P["distancia_favorable"]
-                reasons.append(
-                    f"en {metros} metros entró {entro} de {len(cercanas)} veces")
-            elif entro == 0:
-                score -= P["distancia_favorable"] * 0.8
-                reasons.append(
-                    f"en {metros} metros no entró entre los tres primeros")
-        elif not cercanas and lejanas:
-            # Nunca corrio esa distancia: es una incognita.
-            score -= P["distancia_favorable"] * 0.4
-            reasons.append(f"nunca corrió en {int(dist_hoy)} metros")
-
-    # ============================================================
-    # LAS VARIABLES NUEVAS
-    # Todas arrancan en cero. Si el peso es cero, no suman ni restan
-    # ni aparecen como motivo: es como si no existieran. El
-    # afinamiento las sube solo si miden que sirven.
-    # ============================================================
-
-    def _seg(t):
-        """Pasa un tiempo del tipo 1'24\"35 a segundos."""
-        if not t:
-            return None
-        m = re.match(r"(?:(\d+)['´])?\s*(\d+)[\"”]?\s*(\d+)?", str(t).strip())
-        if not m:
-            return None
-        try:
-            mins = int(m.group(1) or 0)
-            segs = int(m.group(2) or 0)
-            cent = int((m.group(3) or "0")[:2])
-            return mins * 60 + segs + cent / 100
-        except (ValueError, TypeError):
-            return None
-
-    # --- 1) EL TIEMPO ---
-    # Lo mas directo que hay: cuanto tardo de verdad en esta distancia.
-    if P["tiempo_bueno"] and dist_hoy and h.get("carreras"):
-        mios = []
-        for c in h.get("carreras", []):
-            d = _to_float(c.get("distancia"))
-            s = _seg(c.get("tiempo"))
-            if d and s and abs(d - dist_hoy) <= 100:
-                mios.append(s / d * 1000)   # segundos cada mil metros
-        if mios:
-            mi_ritmo = min(mios)
-            # Contra el resto de la carrera.
-            otros = []
-            for x in context.get("participantes", []):
-                for c in (x.get("carreras") or []):
-                    d = _to_float(c.get("distancia"))
-                    s = _seg(c.get("tiempo"))
-                    if d and s and abs(d - dist_hoy) <= 100:
-                        otros.append(s / d * 1000)
-            if len(otros) >= 5:
-                promedio = sum(otros) / len(otros)
-                if mi_ritmo < promedio - 0.5:
-                    score += P["tiempo_bueno"]
-                    reasons.append("corrió esta distancia más rápido que el promedio")
-                elif mi_ritmo > promedio + 0.5:
-                    score -= P["tiempo_bueno"] * 0.7
-                    reasons.append("sus tiempos en esta distancia son flojos")
-
-    # --- 2) LA EDAD ---
-    edad = _to_float(h.get("edad"))
-    if P["edad_favorable"] and edad:
-        # Los de 4 y 5 suelen estar en su mejor momento.
-        if 4 <= edad <= 6:
-            score += P["edad_favorable"]
-            reasons.append(f"{int(edad)} años, en su mejor momento")
-        elif edad >= 9:
-            score -= P["edad_favorable"] * 0.8
-            reasons.append(f"ya tiene {int(edad)} años")
-        elif edad <= 2:
-            score -= P["edad_favorable"] * 0.4
-            reasons.append("todavía es muy joven")
-
-    # --- 3 y 4) PADRE Y MADRE ---
-    # Como andan los otros hijos de esa sangre. Sirve sobre todo con
-    # los que casi no corrieron.
-    for quien, peso_clave in (("padre", "padre_ganador"),
-                              ("madre", "madre_ganadora")):
-        if not P[peso_clave]:
-            continue
-        sangre = normalize_text(h.get(quien, ""))
-        if not sangre or len(sangre) < 3:
-            continue
-        # Los hermanos que corren hoy en esta misma carrera.
-        hermanos = [
-            x for x in context.get("participantes", [])
-            if normalize_text(x.get(quien, "")) == sangre
-            and x.get("nombre") != h.get("nombre")
-        ]
-        if hermanos:
-            gana = sum(x.get("victorias", 0) or 0 for x in hermanos)
-            corre = sum(x.get("corridas", 0) or 0 for x in hermanos)
-            if corre >= 10 and gana / corre >= 0.15:
-                score += P[peso_clave]
-                reasons.append(f"su {quien} da ganadores")
-
-    # --- 5) LA CATEGORIA ---
-    # No es lo mismo venir de un clasico que de un condicional.
-    ESCALA = {"grupo": 5, "clasico": 4, "especial": 3,
-              "condicional": 2, "handicap": 2, "invitacion": 1}
-
-    def _nivel(txt):
-        t = normalize_text(txt or "")
-        for nombre, n in ESCALA.items():
-            if nombre in t:
-                return n
-        return 0
-
-    if P["categoria_alta"] and h.get("carreras"):
-        niveles = [_nivel(c.get("categoria_txt") or c.get("categoria"))
-                   for c in h.get("carreras", [])[:8]]
-        niveles = [n for n in niveles if n]
-        if niveles:
-            mi_nivel = max(niveles)
-            hoy_nivel = _nivel(context.get("categoria", ""))
-            if hoy_nivel and mi_nivel > hoy_nivel:
-                score += P["categoria_alta"]
-                reasons.append("viene de correr en categorías más altas")
-            elif hoy_nivel and mi_nivel < hoy_nivel:
-                score -= P["categoria_alta"] * 0.6
-                reasons.append("sube de categoría")
-
-    # --- 6) LA CONDICION ---
-    if P["condicion_conocida"] and h.get("carreras"):
-        cond_hoy = normalize_text(context.get("condicion", ""))[:30]
-        if cond_hoy:
-            iguales = [c for c in h.get("carreras", [])
-                       if cond_hoy in normalize_text(c.get("condicion", ""))
-                       and c.get("puesto")]
-            if len(iguales) >= 2:
-                entro = sum(1 for c in iguales if c["puesto"] <= 3)
-                if entro >= len(iguales) * 0.5:
-                    score += P["condicion_conocida"]
-                    reasons.append("anduvo bien en carreras de esta condición")
-
-    # --- 7) EL SEXO ---
-    if P["sexo_favorable"]:
-        mio = normalize_text(h.get("sexo") or h.get("sexo_tabla", ""))
-        if mio:
-            sexos = [normalize_text(x.get("sexo") or x.get("sexo_tabla", ""))
-                     for x in context.get("participantes", [])]
-            sexos = [s for s in sexos if s]
-            # En carreras mixtas, ver si es de los pocos de su sexo.
-            if len(set(sexos)) > 1 and len(sexos) >= 5:
-                cuantos = sexos.count(mio)
-                if cuantos <= len(sexos) * 0.3:
-                    score += P["sexo_favorable"]
-                    reasons.append("corre contra caballos de otro sexo")
-
-    # --- 8) LOS KILOS ---
-    peso_hoy = _to_float(h.get("peso"))
-    if P["kilos_conocidos"] and peso_hoy and h.get("carreras"):
-        parecidos = [c for c in h.get("carreras", [])
-                     if c.get("puesto") and _to_float(c.get("kilos"))
-                     and abs(_to_float(c.get("kilos")) - peso_hoy) <= 1.5]
-        if len(parecidos) >= 2:
-            entro = sum(1 for c in parecidos if c["puesto"] <= 3)
-            if entro >= len(parecidos) * 0.5:
-                score += P["kilos_conocidos"]
-                reasons.append(f"con {peso_hoy:.0f} kilos encima anduvo bien")
-
-    # --- 9) LO QUE PAGO ---
-    # Si pagaba poco, el publico lo daba favorito. Y muchas veces acierta.
-    if P["pago_bajo"] and h.get("carreras"):
-        pagos = [_to_float(str(c.get("pago", "")).replace("$", ""))
-                 for c in h.get("carreras", [])[:6]]
-        pagos = [p for p in pagos if p and p > 0]
-        if len(pagos) >= 3:
-            promedio = sum(pagos) / len(pagos)
-            if promedio <= 4:
-                score += P["pago_bajo"]
-                reasons.append("suele salir entre los favoritos")
-            elif promedio >= 20:
-                score -= P["pago_bajo"] * 0.6
-                reasons.append("casi siempre sale muy pagador")
-
-    # --- 10) LA PLATA GANADA ---
-    if P["importe_ganado"]:
-        def _plata(t):
-            n = re.sub(r"[^\d]", "", str(t or ""))
-            return float(n) if n else 0.0
-        mia = _plata(h.get("ganado"))
-        if mia:
-            otras = [_plata(x.get("ganado")) for x in context.get("participantes", [])]
-            otras = [x for x in otras if x]
-            if len(otras) >= 3:
-                promedio = sum(otras) / len(otras)
-                if mia >= promedio * 1.8:
-                    score += P["importe_ganado"]
-                    reasons.append("ganó bastante más plata que el resto")
-
-    # Los motivos se ordenan por lo que mas distingue a un caballo de otro.
-    # Sin esto, los genericos tapan a los que de verdad explican el puesto.
-    PRIORIDAD = [
-        "viene fino", "no entra entre", "ganó su última",
-        "el jockey gana", "el jockey no ganó",
-        "gana el", "efectividad",
-        "corrió", "anduvo bien", "nunca corrió",
-        "el entrenador", "la caballeriza",
-        "descanso justo", "hace", "corrió hace",
-        "victoria", "llegada",
-        "en 1", "en 2", "nunca corrió en",
-        "largando", "corriendo de", "lleva", "pesa", "viento",
-        "carreras corridas", "experiencia", "debuta",
-    ]
-
-    def peso_motivo(m):
-        bajo = m.lower()
-        for i, clave in enumerate(PRIORIDAD):
-            if clave in bajo:
-                return i
-        return len(PRIORIDAD)
-
-    reasons.sort(key=peso_motivo)
-    return round(max(1, score), 1), reasons
+# score_horse (el puntaje del sistema viejo) se saco el 08/12/2026:
+# Leandro decidio que los usuarios vean y se mida SOLO el Leadministrador.
 
 
 def _to_float(value):
@@ -3542,10 +2979,16 @@ def analizar():
             top=top_oficial, participantes=horses,
             pesos=pesos, ya_corrida=ya_corrida,
         )
-        _registrar_viejo_tambien(data.get("url",""), data.get("numero"), fecha, hipodromo,
-                                 horses, contexto_oficial, pesos, ya_corrida)
     except Exception:
         pass  # que un fallo al guardar nunca rompa el pronostico al usuario
+
+    # Sin pronostico del Leadministrador: la pantalla recibe la lista vacia.
+    if not top_oficial:
+        return jsonify(ok=True, ranking=[], confianza=0, ya_corrida=ya_corrida,
+                       sin_pronostico=True,
+                       condiciones_oficiales={c["clave"]: contexto_oficial.get(c["clave"], "")
+                                              for c in OPCIONES_CONDICIONES},
+                       es_personal=False, por_pista=ranking_por_pista(horses, fecha))
 
     # --- CONDICIONES Y DATOS DEL USUARIO: recalculan SU pronostico ---
     del_usuario = data.get("condiciones_usuario") or {}
@@ -3582,6 +3025,8 @@ def analizar():
             suyos = horses   # no dejar la carrera sin participantes
         contexto_usuario["participantes"] = suyos
         _, top_usuario = pronosticar(suyos, contexto_usuario, pesos, fecha)
+        if not top_usuario:
+            top_usuario = top_oficial
 
         # Lo que cargo el usuario suma o resta sobre el puntaje ya calculado.
         if datos_caballos:
@@ -3648,6 +3093,9 @@ def registrar_pronostico(url, numero, fecha, hipodromo, top, participantes,
     del pronostico esta en haberse hecho antes de conocer el resultado.
     """
     if not url or numero is None:
+        return
+    # Sin pronostico (08/12/2026): no se guarda, asi no se cuenta en los aciertos.
+    if not top:
         return
 
     predichos = [x["nombre"] for x in top]
@@ -3750,437 +3198,9 @@ def _cuadrar_porcentajes(top):
             top[i]["probabilidad_relativa"] = top[i-1]["probabilidad_relativa"]
 
 
-def rankear(participantes, contexto, pesos):
-    """Puntua y ordena a los participantes. Devuelve los cuatro primeros."""
-    base = ordenar_para_pronosticar(participantes)
-    ranked = []
-    for p in base:
-        score, motivos = score_horse(p, contexto, pesos)
-        ranked.append({**p, "score": score, "motivos": motivos})
-    # Desempate por nombre, para que nunca dependa del orden de llegada.
-    ranked.sort(key=lambda x: (-x["score"], x.get("nombre") or ""))
-    top = ranked[:4]
+# rankear y el afinamiento de los 27 pesos se sacaron el 08/12/2026
+# (sistema viejo). El pronostico es solo el del Leadministrador.
 
-    # El porcentaje se calcula sobre la DIFERENCIA entre caballos, no sobre
-    # la suma de puntajes. Si se hiciera sobre la suma, cuatro caballos con
-    # puntajes 90, 85, 80 y 75 darian casi 25% cada uno y no se notaria
-    # quien es favorito.
-    if top:
-        puntajes = [x["score"] for x in ranked]
-        piso = min(puntajes)
-        # Cuanto se despega cada uno del peor de la carrera, mas una base
-        # para que el ultimo no quede en un numero irrisorio.
-        base_minima = 12
-        ventajas = [max(1.0, x["score"] - piso) + base_minima for x in top]
-        suma = sum(ventajas) or 1
-        for x, v in zip(top, ventajas):
-            x["probabilidad_relativa"] = round(v / suma * 100, 1)
-
-        _cuadrar_porcentajes(top)
-
-    return ranked, top
-
-
-# Para saber por que el afinamiento sirve o no, sin adivinar.
-APRENDIZAJE = {"carreras_sin_campana": 0, "fichas_disponibles": 0,
-               "fichas_completas": 0,
-               "ultima_vez_con": 0, "ultima_vez_fichas": (0, 0)}
-
-
-def _carreras_para_aprender(limite=None, desde=0, mitad=None):
-    """
-    Trae carreras ya corridas del historico, para medir el algoritmo.
-
-    Se puede pedir DE A TANDAS: antes se cargaban las 11.000 juntas y
-    eso ocupaba 527 MB de los 512 que tiene el servidor. Render mataba
-    la app. De a 250, cada tanda ocupa unos 12 MB.
-
-    desde: desde que carrera empezar (para ir tanda por tanda)
-    mitad: "a" o "b", para partirlas y verificar que un cambio no sea
-           casualidad. Se parte por el numero de fila, asi cada mitad
-           tiene carreras de todas las epocas.
-    """
-    if limite is None:
-        limite = int(os.getenv("CARRERAS_PARA_APRENDER", "20000"))
-
-    filtro_mitad = ""
-    if mitad == "a":
-        filtro_mitad = "AND (rowid % 2) = 0"
-    elif mitad == "b":
-        filtro_mitad = "AND (rowid % 2) = 1"
-
-    try:
-        con = db()
-        filas = con.execute(f"""
-            SELECT url, fecha, hipodromo, pista, estado, distancia, participantes
-            FROM historico
-            WHERE participantes IS NOT NULL {filtro_mitad}
-            ORDER BY fecha DESC LIMIT ? OFFSET ?
-        """, (limite, desde)).fetchall()
-        con.close()
-    except Exception:
-        return []
-
-    if not filas:
-        return []
-
-    # Solo las campañas de los caballos QUE ESTAN EN ESTA TANDA. Antes se
-    # cargaban las 3.000 fichas enteras cada vez, y eso solo ya ocupaba
-    # cientos de megas.
-    perfiles = set()
-    for f in filas:
-        try:
-            for p in json.loads(f["participantes"]):
-                if p.get("perfil"):
-                    perfiles.add(p["perfil"])
-        except (json.JSONDecodeError, TypeError):
-            continue
-
-    fichas, datos_caballo = {}, {}
-    try:
-        con = db()
-        lista = list(perfiles)
-        for i in range(0, len(lista), 400):
-            trozo = lista[i:i + 400]
-            huecos = ",".join("?" * len(trozo))
-            for f in con.execute(
-                    f"SELECT perfil, carreras, datos FROM fichas "
-                    f"WHERE perfil IN ({huecos})", trozo).fetchall():
-                try:
-                    fichas[f["perfil"]] = json.loads(f["carreras"])
-                except (json.JSONDecodeError, TypeError):
-                    pass
-                # Edad, sexo, padre y madre de ese caballo.
-                if f["datos"]:
-                    try:
-                        datos_caballo[f["perfil"]] = json.loads(f["datos"])
-                    except (json.JSONDecodeError, TypeError):
-                        pass
-        con.close()
-    except Exception:
-        pass
-
-    carreras = []
-    sin_campana = 0
-    for f in filas:
-        try:
-            ps = json.loads(f["participantes"])
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if len(ps) < 3 or not any(p.get("puesto") for p in ps):
-            continue
-
-        # A cada caballo se le pega su campaña, recortada a lo ANTERIOR a
-        # esta carrera. Sin esto todos puntuan igual y medir no sirve.
-        completos, con_datos = [], 0
-        for p in ps:
-            h = dict(p)
-            # Sus datos propios: edad, sexo, padre, madre.
-            propios = datos_caballo.get(p.get("perfil", ""))
-            if propios:
-                for k, v in propios.items():
-                    if v and not h.get(k):
-                        h[k] = v
-
-            camp = fichas.get(p.get("perfil", ""))
-            if camp:
-                h["carreras"] = camp
-                h = _campana_hasta(h, f["fecha"] or "")
-                if h.get("carreras"):
-                    con_datos += 1
-            completos.append(h)
-
-        # Si casi ninguno tiene campaña, esa carrera no sirve para medir.
-        if con_datos < max(2, len(ps) * 0.4):
-            sin_campana += 1
-            continue
-
-        carreras.append({
-            "participantes": completos,
-            "estado": f["estado"] or "",
-            "pista": f["pista"] or "",
-            "fecha": f["fecha"] or "",
-            "distancia": f["distancia"] or "",
-            "hipodromo": f["hipodromo"] or "",
-        })
-
-    APRENDIZAJE["carreras_sin_campana"] = sin_campana
-    APRENDIZAJE["fichas_disponibles"] = len(fichas)
-    # Cuantas fichas tienen ya los datos completos: si esto cambia, hay
-    # que volver a afinar aunque la cantidad de fichas sea la misma.
-    APRENDIZAJE["fichas_completas"] = len(datos_caballo)
-    return carreras
-
-
-CARRERAS_POR_TANDA = int(os.getenv("CARRERAS_POR_TANDA", "250"))
-
-
-def _acierto_por_tandas(pesos, mitad, tanda=None):
-    """
-    Mide cuanto acierta, leyendo las carreras DE A TANDAS.
-
-    Antes se cargaban las 11.000 carreras juntas y eso ocupaba 527 MB,
-    de los 512 que tiene el servidor. Render mataba la app.
-    De a 250, cada tanda ocupa unos 12 MB.
-
-    mitad: "a" la primera mitad, "b" la segunda. Sirve para probar un
-    cambio en una y verificarlo en la otra, para que no sea casualidad.
-    """
-    tanda = tanda or CARRERAS_POR_TANDA
-    total_g, total_t, vueltas = 0.0, 0.0, 0
-    desde = 0
-    while True:
-        carreras = _carreras_para_aprender(limite=tanda, desde=desde,
-                                           mitad=mitad)
-        if not carreras:
-            break
-        g, t = _cuanto_acierta(carreras, pesos)
-        if g or t:
-            total_g += g
-            total_t += t
-            vueltas += 1
-        desde += tanda
-        del carreras   # se suelta la memoria antes de la proxima tanda
-    if not vueltas:
-        return 0.0, 0.0
-    return round(total_g / vueltas, 2), round(total_t / vueltas, 2)
-
-
-def _cuanto_acierta(carreras, pesos):
-    """
-    Vuelve a pronosticar esas carreras con esos pesos y devuelve cuanto
-    acerto. Es la unica forma honesta de saber si un peso sirve: probarlo.
-    """
-    if not carreras:
-        return 0.0, 0.0
-    ganadores, top4, n = 0, 0, 0
-    for c in carreras:
-        corredores = [p for p in c["participantes"] if p.get("nombre")]
-        if len(corredores) < 3:
-            continue
-        try:
-            _, top = rankear(
-                corredores,
-                {"participantes": corredores,
-                 "pista_dia": c["estado"], "pista": c["pista"],
-                 "distancia": c.get("distancia", ""),
-                 "hipodromo": c.get("hipodromo", "")},
-                pesos,
-            )
-        except Exception:
-            continue
-        llegados = sorted([p for p in corredores if p.get("puesto")],
-                          key=lambda p: p["puesto"])[:4]
-        if not llegados or not top:
-            continue
-        reales = [p["nombre"] for p in llegados]
-        predichos = [p["nombre"] for p in top]
-        if predichos[0] == reales[0]:
-            ganadores += 1
-        top4 += len(set(predichos) & set(reales))
-        n += 1
-    if not n:
-        return 0.0, 0.0
-    return ganadores / n * 100, top4 / (n * 4) * 100
-
-
-def ajustar_algoritmo():
-    """
-    Afina los pesos PROBANDO cada uno contra carreras reales.
-
-    Lo importante: un cambio no se acepta porque haya funcionado una vez.
-    Las carreras se parten en DOS MITADES. Un cambio se prueba en la
-    primera; si mejora, se VERIFICA en la segunda. Solo se acepta si
-    mejora en las dos. Si mejora en una sola, fue casualidad.
-
-    Antes se movian todos los pesos juntos para el mismo lado, asi que
-    nunca se descubria cual servia. Terminaban todos en el piso.
-    """
-    # Cuantas hay, sin cargarlas: solo se cuentan.
-    try:
-        con = db()
-        cuantas = con.execute(
-            "SELECT COUNT(*) c FROM historico WHERE participantes IS NOT NULL"
-        ).fetchone()["c"]
-        con.close()
-    except Exception:
-        cuantas = 0
-
-    # Una tanda chica, solo para saber si hay con que trabajar.
-    todas = _carreras_para_aprender(limite=CARRERAS_POR_TANDA)
-
-    # Si no hay carreras nuevas desde la ultima vez, no tiene sentido
-    # hacer todo el calculo otra vez: daria exactamente lo mismo.
-    # Si no hay nada nuevo, no tiene sentido hacer todo el calculo de
-    # nuevo: daria lo mismo.
-    # OJO: hay que mirar las FICHAS tambien, no solo las carreras. Cada
-    # ficha nueva trae el tiempo, la edad, el padre de ese caballo, y eso
-    # cambia el resultado aunque las carreras sean las mismas.
-    fichas_ahora = (APRENDIZAJE.get("fichas_disponibles", 0),
-                    APRENDIZAJE.get("fichas_completas", 0))
-    if (cuantas
-            and cuantas == APRENDIZAJE.get("ultima_vez_con", 0)
-            and fichas_ahora == APRENDIZAJE.get("ultima_vez_fichas", 0)):
-        return {"ok": False, "sin_novedades": True,
-                "motivo": (f"No hay nada nuevo desde la última vez: "
-                           f"las mismas {cuantas} carreras y "
-                           f"{fichas_ahora[0]} fichas de caballos. "
-                           "Afinar de nuevo daría el mismo resultado.")}
-
-    if len(todas) < 60:
-        sin = APRENDIZAJE.get("carreras_sin_campana", 0)
-        fichas = APRENDIZAJE.get("fichas_disponibles", 0)
-        if sin:
-            return {"ok": False, "motivo": (
-                f"Hay carreras guardadas, pero {sin} no tienen la campaña de "
-                f"sus caballos, así que no se puede medir con ellas. "
-                f"Fichas guardadas: {fichas}. "
-                "Se van completando a medida que el histórico avanza.")}
-        return {"ok": False,
-                "motivo": f"solo hay {len(todas)} carreras útiles, hacen falta 60"}
-
-    # Ya no se cargan las carreras en memoria: se leen de a tandas cada
-    # vez que hace falta medir. Las dos mitades se separan por el numero
-    # de fila (par e impar), asi cada una tiene carreras de toda epoca.
-    del todas
-    mitad_a = cuantas // 2
-    mitad_b = cuantas - mitad_a
-
-    pesos = cargar_pesos()
-    AJUSTE["paso"] = "midiendo como esta ahora"
-    base_ga, base_ta = _acierto_por_tandas(pesos, "a")
-    base_gb, base_tb = _acierto_por_tandas(pesos, "b")
-
-    # Lo que se busca es ACERTAR EL GANADOR. El acierto entre los cuatro
-    # solo desempata, porque con el ganador solo puede haber empates.
-    def puntaje(g, t):
-        return g * 10 + t
-
-    mejor_a = puntaje(base_ga, base_ta)
-    mejor_b = puntaje(base_gb, base_tb)
-    cambios, descartados = [], []
-
-    # Para ver como va desde el panel, y para no perder el avance si
-    # Render corta la tarea a la mitad.
-    orden = sorted(pesos.keys())
-    AJUSTE["total"] = len(orden)
-    AJUSTE["hechas"] = 0
-
-    for n_var, clave in enumerate(orden, 1):
-        AJUSTE["hechas"] = n_var
-        AJUSTE["paso"] = f"probando {clave.replace('_',' ')}"
-        inicial = PESOS_INICIALES[clave]
-        actual = pesos[clave]
-
-        # Hasta donde puede moverse cada peso.
-        #
-        # OJO con las que arrancan en CERO: antes el limite era el 30% y
-        # el 250% del valor de fabrica, o sea CERO y CERO. Subian a 0.5 y
-        # el limite las recortaba de vuelta a 0. Nunca podian salir de
-        # cero, por mas que la variable sirviera. Once variables quedaron
-        # muertas asi.
-        #
-        # Las que arrancan en cero se mueven entre 0 y 12: el afinamiento
-        # decide si valen algo o se quedan en cero.
-        if inicial == 0:
-            piso, techo = 0.0, float(os.getenv("TECHO_NUEVAS", "12"))
-        else:
-            piso, techo = abs(inicial) * 0.3, abs(inicial) * 2.5
-            if inicial < 0:
-                piso, techo = -techo, -piso
-
-        # Se prueban tres valores: mas alto, mas bajo, y en cero.
-        candidatos = []
-        paso = max(abs(inicial) * 0.35, 0.5)
-        # Las que arrancan en cero necesitan un paso mas grande: con 0.5
-        # casi no se nota el efecto y el afinamiento lo descarta.
-        if inicial == 0:
-            paso = float(os.getenv("PASO_NUEVAS", "2.5"))
-        for nuevo in (actual + paso, actual - paso, 0.0):
-            if techo >= piso:
-                nuevo = max(piso, min(techo, nuevo))
-            else:
-                nuevo = min(piso, max(techo, nuevo))
-            if abs(nuevo - actual) > 0.05:
-                candidatos.append(round(nuevo, 2))
-
-        for nuevo in candidatos:
-            prueba = dict(pesos)
-            prueba[clave] = nuevo
-
-            # 1) ¿Mejora en la primera mitad?
-            ga, ta = _acierto_por_tandas(prueba, "a")
-            if puntaje(ga, ta) <= mejor_a + 1.0:
-                continue   # ni siquiera mejora aca, se descarta
-
-            # 2) ¿Se REPITE en la segunda mitad? Si no, fue casualidad.
-            gb, tb = _acierto_por_tandas(prueba, "b")
-            if puntaje(gb, tb) <= mejor_b:
-                descartados.append({
-                    "peso": clave, "probado": nuevo,
-                    "motivo": "mejoró en un grupo pero no en el otro",
-                })
-                continue
-
-            # Mejora en los dos: es real.
-            mejor_a = puntaje(ga, ta)
-            mejor_b = puntaje(gb, tb)
-            pesos[clave] = nuevo
-            cambios.append({
-                "peso": clave, "de": round(actual, 2), "a": nuevo,
-                "ganador": round((ga + gb) / 2, 2),
-                "top4": round((ta + tb) / 2, 2),
-            })
-            # Se guarda EN EL MOMENTO, no al final: si Render corta la
-            # tarea, lo aprendido hasta acá no se pierde.
-            try:
-                guardar_pesos(pesos)
-                AJUSTE["ultimo_cambio"] = (
-                    f"{clave.replace('_',' ')}: {round(actual,2)} → {nuevo}")
-            except Exception:
-                pass
-            break   # se pasa al siguiente peso
-
-    if cambios:
-        guardar_pesos(pesos)
-
-    APRENDIZAJE["ultima_vez_con"] = cuantas
-    APRENDIZAJE["ultima_vez_fichas"] = (
-        APRENDIZAJE.get("fichas_disponibles", 0),
-        APRENDIZAJE.get("fichas_completas", 0))
-
-    # El acierto final, medido IGUAL que el inicial: por las dos mitades.
-    # Antes usaba la lista "todas", que se borra mas arriba para ahorrar
-    # memoria: al llegar aca daba error y el informe final se perdia.
-    # Ademas asi el antes y el despues se comparan con las mismas carreras.
-    fin_ga, fin_ta = _acierto_por_tandas(pesos, "a")
-    fin_gb, fin_tb = _acierto_por_tandas(pesos, "b")
-    fin_g, fin_t = (fin_ga + fin_gb) / 2, (fin_ta + fin_tb) / 2
-    ini_g, ini_t = (base_ga + base_gb) / 2, (base_ta + base_tb) / 2
-
-    return {
-        "ok": True,
-        "carreras_usadas": cuantas,
-        "carreras_sin_campana": APRENDIZAJE.get("carreras_sin_campana", 0),
-        "fichas_guardadas": APRENDIZAJE.get("fichas_disponibles", 0),
-        # Cuantas de esas fichas tienen ya los datos nuevos: edad, sexo,
-        # padre, madre. Sin eso, 7 de las variables no se pueden medir.
-        "fichas_completas": APRENDIZAJE.get("fichas_completas", 0),
-        "grupo_prueba": mitad_a,
-        "grupo_verificacion": mitad_b,
-        # Lo que importa: acertar el ganador.
-        "ganador_antes": round(ini_g, 2),
-        "ganador_ahora": round(fin_g, 2),
-        "top4_antes": round(ini_t, 2),
-        "top4_ahora": round(fin_t, 2),
-        "cambios": cambios,
-        "descartados_por_casualidad": descartados,
-    }
-
-# ============================================================
-# PANEL DE ADMIN — solo accesible con la clave ADMIN_KEY.
-# El usuario comun no ve nada de esto.
-# ============================================================
 
 ADMIN_KEY = os.getenv("ADMIN_KEY", "")
 
@@ -4226,35 +3246,33 @@ def admin_rendimiento():
     # Las tarjetas ahora cuentan SOLO los de verdad, y solo si se crearon
     # hasta el dia de la carrera (creado_en esta en hora de Render, UTC:
     # se pasa a hora argentina restando 3 horas). Los rehechos van aparte.
-    REAL = ("url LIKE '%/reuniones/detalle/%' "
-            "AND date(creado_en, '-3 hours') <= substr(fecha, 1, 10)")
-    REHECHO = "url LIKE '%/reuniones/carrera/%'"
+    # 08/12/2026 (Leandro: "no me engañes"): SOLO los del Leadministrador,
+    # o sea los creados desde que se cargo el archivo que esta en uso.
+    # Si se carga otro, se empieza a contar de nuevo. Sin ninguno: nada.
     con = db()
-    total = con.execute(f"SELECT COUNT(*) c FROM pronosticos WHERE {REAL}").fetchone()["c"]
+    f_pron = con.execute("SELECT cargado_en FROM pronosticador WHERE id=1").fetchone()
+    desde_pron = (f_pron["cargado_en"] if f_pron else "") or "9999"
+    REAL = ("url LIKE '%/reuniones/detalle/%' "
+            "AND date(creado_en, '-3 hours') <= substr(fecha, 1, 10) "
+            "AND creado_en >= ?")
+    total = con.execute(f"SELECT COUNT(*) c FROM pronosticos WHERE {REAL}",
+                        (desde_pron,)).fetchone()["c"]
     resueltos = con.execute(
-        f"SELECT COUNT(*) c FROM pronosticos WHERE resultado IS NOT NULL AND {REAL}"
-    ).fetchone()["c"]
+        f"SELECT COUNT(*) c FROM pronosticos WHERE resultado IS NOT NULL AND {REAL}",
+        (desde_pron,)).fetchone()["c"]
     stats = con.execute(f"""
         SELECT
           SUM(acierto_ganador) ganadores,
           SUM(aciertos_top4) aciertos,
           COUNT(*) n
         FROM pronosticos WHERE resultado IS NOT NULL AND {REAL}
-    """).fetchone()
-    reh = con.execute(f"""
-        SELECT SUM(acierto_ganador) ganadores, SUM(aciertos_top4) aciertos,
-               COUNT(*) n
-        FROM pronosticos WHERE resultado IS NOT NULL AND {REHECHO}
-    """).fetchone()
+    """, (desde_pron,)).fetchone()
     ultimos = con.execute(f"""
         SELECT fecha, hipodromo, numero, ranking, resultado,
                acierto_ganador, aciertos_top4, comparado_en
         FROM pronosticos WHERE resultado IS NOT NULL AND {REAL}
         ORDER BY id DESC LIMIT 20
-    """).fetchall()
-    pesos_actuales = con.execute(
-        "SELECT clave, valor, actualizado_en FROM algoritmo ORDER BY clave"
-    ).fetchall()
+    """, (desde_pron,)).fetchall()
     con.close()
 
     n = stats["n"] or 0
@@ -4264,16 +3282,7 @@ def admin_rendimiento():
         carreras_comparadas=resueltos,
         acierto_ganador_pct=round((stats["ganadores"] or 0) / n * 100, 1) if n else None,
         acierto_top4_pct=round((stats["aciertos"] or 0) / (n * 4) * 100, 1) if n else None,
-        # Aparte, para comparar: los rehechos sobre carreras viejas.
-        rehechos_comparados=reh["n"] or 0,
-        rehechos_ganador_pct=(round((reh["ganadores"] or 0) / reh["n"] * 100, 1)
-                              if reh["n"] else None),
-        rehechos_top4_pct=(round((reh["aciertos"] or 0) / (reh["n"] * 4) * 100, 1)
-                           if reh["n"] else None),
-        pesos=[dict(p) for p in pesos_actuales] or [
-            {"clave": k, "valor": v, "actualizado_en": "inicial"}
-            for k, v in PESOS_INICIALES.items()
-        ],
+        desde=desde_pron if f_pron else None,
         ultimas=[{
             "fecha": u["fecha"],
             "hipodromo": u["hipodromo"],
@@ -7918,48 +6927,9 @@ def guardar_carrera_historica(url):
             _sumar_a_la_cola(p["perfil"], "caballo")
             nuevos += 1
 
-    # --- APRENDER DE ESTA CARRERA ---
-    # Es lo mas valioso: la carrera ya se corrio, asi que se puede
-    # pronosticar a ciegas y comparar contra lo que de verdad paso.
-    # Cada carrera vieja suma al aprendizaje del algoritmo.
-    #
-    # OJO: hace falta la campaña de cada caballo. Sin ella todos puntuan
-    # igual y el pronostico no significaria nada. Se traen de a uno, con
-    # pausa, para no golpear al sitio. La ficha queda en cache 6 horas,
-    # asi que un caballo que corrio varias veces se pide una sola vez.
-    try:
-        corredores = [p for p in data["participantes"] if not p.get("retirado")]
-        if len(corredores) >= 2 and any(p.get("puesto") for p in corredores):
-            con_campana = []
-            for p in corredores:
-                antes = cache_get(f"ficha:{p.get('perfil','')}", TTL_FICHA_CABALLO)[1]
-                completo = enrich_horse(dict(p), ir_al_sitio=True)
-                # SOLO lo anterior a esta carrera: si no, el pronostico
-                # ya sabria como termino y el acierto seria falso.
-                con_campana.append(_campana_hasta(completo, fecha))
-                if not antes and p.get("perfil"):
-                    _pausa_prudente()   # solo si de verdad hubo que pedirla
-
-            pesos = cargar_pesos()
-            _, top = rankear(
-                con_campana,
-                {"participantes": con_campana,
-                 "pista_dia": detalle.get("estado_txt") or data.get("estado", ""),
-                 "hora": detalle.get("hora", ""),
-                 "distancia": data.get("distancia", ""),
-                 "hipodromo": hip,
-                 "categoria": detalle.get("categoria_txt") or data.get("categoria", ""),
-                 "condicion": detalle.get("condicion_txt") or data.get("condicion", "")},
-                pesos,
-            )
-            registrar_pronostico(
-                url=url, numero=data.get("carrera"),
-                fecha=fecha, hipodromo=hip,
-                top=top, participantes=con_campana,
-                pesos=pesos, ya_corrida=True,
-            )
-    except Exception:
-        pass   # que un fallo al aprender nunca corte la recoleccion
+    # Antes aca se rehacia la carrera con el sistema viejo y, para eso, se
+    # pedia al Stud Book la campaña de cada corredor. Se saco el 08/12/2026:
+    # el viejo ya no existe. Esas campañas iban a cache, no a fichas.
 
     _marcar_hecho(url)
     return nuevos
@@ -8563,131 +7533,7 @@ def recolectar_historico():
         time.sleep(30)
 
 
-# Estado del ultimo afinamiento, para consultarlo sin esperar.
-# El afinamiento corre DESPUES del historico, para que no se pisen.
-HORA_AFINAR = int(os.getenv("HORA_AFINAR", "7"))
-HORA_AFINAR_FIN = int(os.getenv("HORA_AFINAR_FIN", "9"))
-
-AJUSTE = {"corriendo": False, "resultado": None, "empezo": "",
-          "paso": "", "hechas": 0, "total": 0, "ultimo_cambio": "",
-          "ultimo_dia": ""}
-
-
-def _afinar_en_segundo_plano():
-    """
-    Afina sin hacer esperar a la pantalla.
-
-    OJO: Render MATA las tareas de fondo cada tanto. Por eso el avance
-    se va guardando: si lo corta, al volver a tocar Afinar sigue donde
-    quedo en vez de empezar de nuevo. Antes se quedaba en "Probando"
-    para siempre y nunca terminaba.
-    """
-    AJUSTE["corriendo"] = True
-    AJUSTE["empezo"] = ahora_argentina().strftime("%H:%M:%S")
-    AJUSTE["paso"] = "leyendo las carreras"
-    AJUSTE["hechas"] = 0
-    AJUSTE["total"] = 0
-    try:
-        AJUSTE["resultado"] = ajustar_algoritmo()
-    except Exception as e:
-        AJUSTE["resultado"] = {"ok": False, "motivo": str(e)[:200]}
-    finally:
-        AJUSTE["corriendo"] = False
-        AJUSTE["paso"] = ""
-
-
-@app.route("/api/admin/ajustar", methods=["GET", "POST"])
-def admin_ajustar():
-    """
-    Arranca el afinamiento y contesta enseguida. El trabajo sigue en el
-    servidor; el resultado se consulta con /api/admin/ajuste-estado.
-    """
-    if not es_admin():
-        return jsonify(ok=False, error="Acceso restringido."), 403
-    if AJUSTE["corriendo"]:
-        return jsonify(ok=True, corriendo=True,
-                       mensaje="Ya se está afinando. Esperá un momento.")
-
-    con = db()
-    n = con.execute("SELECT COUNT(*) c FROM historico").fetchone()["c"]
-    con.close()
-    if n < 60:
-        return jsonify(ok=False,
-                       error=f"Solo hay {n} carreras, hacen falta 60."), 400
-
-    AJUSTE["resultado"] = None
-    threading.Thread(target=_afinar_en_segundo_plano, daemon=True).start()
-    return jsonify(ok=True, corriendo=True,
-                   mensaje=(f"Afinando contra {n} carreras. Puede tardar "
-                            "unos minutos. Podés cerrar esta página: "
-                            "el servidor sigue trabajando."))
-
-
-@app.get("/api/admin/ajuste-estado")
-def admin_ajuste_estado():
-    """Cómo va el afinamiento, o cómo terminó."""
-    if not es_admin():
-        return jsonify(ok=False, error="Acceso restringido."), 403
-    r = AJUSTE["resultado"]
-    if AJUSTE["corriendo"]:
-        hechas = AJUSTE.get("hechas", 0)
-        total = AJUSTE.get("total", 0)
-        return jsonify(
-            ok=True, corriendo=True, empezo=AJUSTE["empezo"],
-            hechas=hechas, total=total,
-            paso=AJUSTE.get("paso", ""),
-            ultimo_cambio=AJUSTE.get("ultimo_cambio", ""),
-            mensaje=((f"Va {hechas} de {total} variables. "
-                      f"Ahora: {AJUSTE.get('paso','')}."
-                      + (f" Último cambio: {AJUSTE['ultimo_cambio']}."
-                         if AJUSTE.get("ultimo_cambio") else ""))
-                     if total else "Leyendo las carreras…"))
-    if not r:
-        return jsonify(ok=True, corriendo=False, sin_datos=True,
-                       mensaje="Todavía no se afinó nada en esta sesión.")
-    if not r.get("ok"):
-        # Que no haya novedades no es un error: es que no hace falta.
-        if r.get("sin_novedades"):
-            return jsonify(ok=True, corriendo=False, sin_novedades=True,
-                           mensaje=r.get("motivo", ""))
-        return jsonify(ok=False, corriendo=False,
-                       error=r.get("motivo", "No se pudo afinar.")), 400
-
-    d = dict(r)
-    d.pop("ok", None)
-    return jsonify(ok=True, corriendo=False, **d,
-                   mensaje=(f"Listo. Probado contra {d['carreras_usadas']} "
-                            f"carreras y {d.get('fichas_completas', 0)} de "
-                            f"{d.get('fichas_guardadas', 0)} fichas completas. "
-                            f"Acierto del GANADOR: "
-                            f"{d['ganador_antes']}% → {d['ganador_ahora']}%. "
-                            f"Entre los cuatro: {d['top4_antes']}% → "
-                            f"{d['top4_ahora']}%. "
-                            f"Se cambiaron {len(d['cambios'])} pesos y se "
-                            f"descartaron {len(d['descartados_por_casualidad'])} "
-                            "que mejoraban en un grupo pero no en el otro."))
-
-
-@app.get("/api/admin/ajustar-directo")
-def admin_ajustar_directo():
-    """El afinamiento esperando la respuesta. Solo para pruebas."""
-    if not es_admin():
-        return jsonify(ok=False, error="Acceso restringido."), 403
-    r = ajustar_algoritmo()
-    if not r.get("ok"):
-        return jsonify(ok=False, error=r.get("motivo", "No se pudo ajustar.")), 400
-    # El resultado ya trae su propio "ok", asi que se saca antes de
-    # armar la respuesta. Si no, Flask lo recibe dos veces y falla.
-    r.pop("ok", None)
-    return jsonify(ok=True, **r,
-                   mensaje=(f"Probado contra {r['carreras_usadas']} carreras. "
-                            f"Acierto del GANADOR: {r['ganador_antes']}% → "
-                            f"{r['ganador_ahora']}%. "
-                            f"Entre los cuatro: {r['top4_antes']}% → "
-                            f"{r['top4_ahora']}%. "
-                            f"Se cambiaron {len(r['cambios'])} pesos. "
-                            f"Se descartaron {len(r['descartados_por_casualidad'])} "
-                            f"que mejoraban en un grupo pero no en el otro."))
+# Afinar el algoritmo (boton, tarea y rutas) se saco el 08/12/2026: era del sistema viejo.
 
 
 @app.route("/api/admin/historico-arrancar", methods=["GET", "POST"])
@@ -9378,8 +8224,18 @@ def _variables_del_corredor(corr, carrera, fecha, pesos_carrera, ficha, pasado):
     return v
 
 
-def _tabla_para_aprender():
+# Lo que se suma en el archivo de "los primeros" (Leandro, 10/12/2026):
+# los nombres y lo que la app guarda de cada uno, tal como esta en el historico.
+COLUMNAS_PRIMEROS_EXTRA = ["caballo_nombre", "jockey", "entrenador", "caballeriza",
+                           "padre", "madre", "cuerpos", "cuerpos_al_ganador", "pago",
+                           "peso_corporal_txt", "perfil", "url"]
+
+
+def _tabla_para_aprender(solo_primeros=False):
     """
+    solo_primeros (10/12/2026): solo del 1.º al 4.º de cada carrera, con los
+    mismos 28 datos MAS los nombres (jockey, entrenador...) y lo guardado.
+    La cuenta de jockeys, entrenadores, etc. sigue usando TODOS los corredores.
     Arma la tabla de a una carrera y la manda enseguida (como la copia):
     no junta todo en memoria. Lee el historico ordenado por fecha y lleva
     la cuenta de jockeys, entrenadores, etc. Lo de un dia se suma a la
@@ -9389,7 +8245,7 @@ def _tabla_para_aprender():
     import csv, io
     salida = io.StringIO()
     w = csv.writer(salida, delimiter=";", lineterminator="\n")
-    w.writerow(COLUMNAS_TABLA)
+    w.writerow(COLUMNAS_TABLA + (COLUMNAS_PRIMEROS_EXTRA if solo_primeros else []))
     yield salida.getvalue()
 
     con = db()
@@ -9443,7 +8299,17 @@ def _tabla_para_aprender():
                 v = _variables_del_corredor(p, carrera, fecha, pesos_carrera, ficha, pasado)
                 v.update({"fecha": f["fecha"], "carrera": id_carrera,
                           "puesto": puesto, "gano": 1 if puesto == 1 else 0})
-                w.writerow(["" if v.get(c) is None else v.get(c) for c in COLUMNAS_TABLA])
+                if not solo_primeros:
+                    w.writerow(["" if v.get(c) is None else v.get(c) for c in COLUMNAS_TABLA])
+                elif puesto <= 4:
+                    extra = {"caballo_nombre": p.get("nombre"), "jockey": p.get("jockey"),
+                             "entrenador": p.get("entrenador"), "caballeriza": p.get("caballeriza"),
+                             "padre": (ficha or {}).get("padre"), "madre": (ficha or {}).get("madre"),
+                             "cuerpos": p.get("cuerpos"), "cuerpos_al_ganador": p.get("acumulado"),
+                             "pago": p.get("pago"), "peso_corporal_txt": p.get("peso_corporal"),
+                             "perfil": p.get("perfil"), "url": f["url"]}
+                    w.writerow(["" if v.get(c) is None else v.get(c) for c in COLUMNAS_TABLA]
+                               + ["" if extra[c] is None else extra[c] for c in COLUMNAS_PRIMEROS_EXTRA])
                 for quien, nombre in (("jockey", p.get("jockey")), ("entrenador", p.get("entrenador")),
                                       ("caballeriza", p.get("caballeriza")),
                                       ("padre", (ficha or {}).get("padre")),
@@ -9467,15 +8333,26 @@ def admin_tabla_leadministrador():
                     headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
 
 
+@app.get("/api/admin/tabla-primeros")
+def admin_tabla_primeros():
+    """Del 1.º al 4.º de cada carrera, con TODO lo guardado (.csv, con ';').
+    Igual que la tabla: se arma de a una carrera, no junta todo en memoria."""
+    if not es_admin():
+        return jsonify(ok=False, error="Acceso restringido."), 403
+    from flask import Response
+    nombre = f"lea-win-ia-primeros-{hoy_argentina()}.csv"
+    return Response(_tabla_para_aprender(solo_primeros=True), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
 # ============================================================
 # PRONOSTICADOR DEL LEADMINISTRADOR (03/12/2026)
 # ============================================================
 # Leandro baja la tabla, la analiza en su Leadministrador y sube aca "lo
 # aprendido" (.json). Desde ese momento los usuarios ven el pronostico del
-# Leadministrador. El viejo (score_horse + 27 pesos) se sigue calculando y
-# se guarda APARTE (tabla pronosticos_viejo), solo para comparar en el panel.
-# Si algo falla con el nuevo, se usa el viejo: el usuario nunca se queda sin
-# pronostico.
+# Leadministrador. 08/12/2026: el sistema viejo (score_horse + 27 pesos) se
+# saco DEL TODO. Si el nuevo falla, la carrera queda sin pronostico y no se
+# cuenta (la tabla pronosticos_viejo queda en la base, sin uso).
 #
 # Las variables de cada caballo salen de _variables_del_corredor: la MISMA
 # cuenta con la que se armo la tabla que aprendio el Leadministrador.
@@ -9868,46 +8745,31 @@ def _rankear_con_aprendido(M, participantes, contexto, fecha):
 
 def pronosticar(participantes, contexto, pesos, fecha="", extra=None):
     """
-    El pronostico que ven los usuarios. Con pronosticador cargado, el del
-    Leadministrador; si no hay o si falla, el de siempre (rankear).
+    El pronostico que ven los usuarios: el del Leadministrador.
+    Si no hay ninguno cargado o si falla, devuelve listas vacias.
     Devuelve (ranked, top) como rankear.
     extra: datos que SOLO usa el nuevo (hipodromo, distancia, superficie del
     programa). El viejo recibe el contexto de siempre, sin cambios.
     """
+    # Decision de Leandro (08/12/2026): el viejo se saca DEL TODO, sin red.
+    # Sin pronosticador cargado, o si falla, la carrera queda SIN pronostico
+    # (y no se cuenta en los aciertos).
     M = pronosticador_activo()
-    if M:
-        try:
-            return _rankear_con_aprendido(M, participantes, {**contexto, **(extra or {})}, fecha)
-        except Exception as e:
-            PRONOSTICADOR["ultimo_error"] = f"{datetime.now().isoformat(timespec='minutes')} · {type(e).__name__}: {e}"
-    return rankear(participantes, contexto, pesos)
-
-
-def _registrar_viejo_tambien(url, numero, fecha, hipodromo, participantes, contexto, pesos, ya_corrida):
-    """Con el nuevo en uso, el viejo se guarda aparte solo para comparar."""
-    if not pronosticador_activo():
-        return
+    if not M:
+        return [], []
     try:
-        _, top_viejo = rankear(participantes, contexto, pesos)
-        registrar_pronostico(url=url, numero=numero, fecha=fecha, hipodromo=hipodromo,
-                             top=top_viejo, participantes=participantes, pesos=pesos,
-                             ya_corrida=ya_corrida, tabla="pronosticos_viejo")
-    except Exception:
-        pass   # la comparacion nunca rompe el pronostico
+        return _rankear_con_aprendido(M, participantes, {**contexto, **(extra or {})}, fecha)
+    except Exception as e:
+        PRONOSTICADOR["ultimo_error"] = f"{datetime.now().isoformat(timespec='minutes')} · {type(e).__name__}: {e}"
+        return [], []
 
 
 @app.route("/api/admin/pronosticador", methods=["GET", "POST"])
 def admin_pronosticador():
-    """GET: que esta en uso y como viene contra el viejo. POST: cargar el .json."""
+    """GET: que esta en uso. POST: cargar el .json."""
     if not es_admin():
         return jsonify(ok=False, error="Acceso restringido."), 403
     if request.method == "POST":
-        if request.args.get("quitar"):
-            con = db()
-            con.execute("DELETE FROM pronosticador WHERE id=1")
-            con.commit(); con.close()
-            PRONOSTICADOR["version"], PRONOSTICADOR["modelo"] = None, None
-            return jsonify(ok=True, mensaje="Listo: se volvió al pronóstico de siempre.")
         archivo = request.files.get("archivo")
         if not archivo:
             return jsonify(ok=False, error="Falta el archivo."), 400
@@ -9950,20 +8812,6 @@ def admin_pronosticador():
                       objetivo=M.get("objetivo"), modelos=len(M.get("modelos", [])),
                       medido=medido, ultimo_error=PRONOSTICADOR["ultimo_error"],
                       sin_traducir=sorted(PRONOSTICADOR["faltan"]))
-        # Nuevo contra viejo, en las MISMAS carreras, desde que se cargo.
-        filas = con.execute("""
-            SELECT n.acierto_ganador ng, n.aciertos_top4 n4, v.acierto_ganador vg, v.aciertos_top4 v4
-            FROM pronosticos n JOIN pronosticos_viejo v ON v.url=n.url AND v.numero=n.numero
-            WHERE n.resultado IS NOT NULL AND v.resultado IS NOT NULL
-              AND n.creado_en >= ? AND n.url LIKE '%/reuniones/detalle/%'
-        """, (f["cargado_en"],)).fetchall()
-        n = len(filas)
-        estado["comparadas"] = n
-        if n:
-            estado["nuevo_ganador_pct"] = round(100 * sum(r["ng"] or 0 for r in filas) / n, 1)
-            estado["viejo_ganador_pct"] = round(100 * sum(r["vg"] or 0 for r in filas) / n, 1)
-            estado["nuevo_top4"] = round(sum(r["n4"] or 0 for r in filas) / n, 2)
-            estado["viejo_top4"] = round(sum(r["v4"] or 0 for r in filas) / n, 2)
     con.close()
     return jsonify(ok=True, **estado)
 
@@ -12017,8 +10865,6 @@ def procesar_carrera(url_reunion, numero, fecha, hipodromo):
             url=url_reunion, numero=numero, fecha=fecha, hipodromo=hipodromo,
             top=top, participantes=participantes, pesos=pesos, ya_corrida=ya_corrida,
         )
-        _registrar_viejo_tambien(url_reunion, numero, fecha, hipodromo,
-                                 participantes, contexto_rec, pesos, ya_corrida)
         return "comparada" if ya_corrida else "guardada"
     except Exception:
         return None
