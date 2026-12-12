@@ -10795,6 +10795,55 @@ def api_transmision():
                    hipodromo=_limpiar_nombre_hipodromo(hip))
 
 
+def video_de_la_carrera(url_reunion, numero):
+    """
+    El video de una carrera YA CORRIDA (Leandro: "cuando una carrera ya
+    corrio, el video de esa carrera"). Sale de la ficha de sus corredores:
+    cada carrera de la campaña trae el video de YouTube. 0 pedidos al sitio:
+    las fichas se vuelven a traer solas una vez despues de la carrera
+    (motor). Devuelve el id del video o "".
+    """
+    data = lo_guardado(f"carrera:{url_reunion}:{numero}") or {}
+    fecha_iso = meeting_date_from_url(url_reunion) or ""
+    fecha = _fecha_de(fecha_iso)
+    if not fecha:
+        return ""
+    perfiles = [p.get("perfil") for p in data.get("participantes", []) if p.get("perfil")]
+    if not perfiles:
+        return ""
+    con = db()
+    try:
+        huecos = ",".join("?" * len(perfiles))
+        filas = con.execute(f"SELECT carreras FROM fichas WHERE perfil IN ({huecos})", perfiles).fetchall()
+    finally:
+        con.close()
+    for f in filas:
+        try:
+            campana = json.loads(f["carreras"] or "[]") or []
+        except (json.JSONDecodeError, TypeError):
+            continue
+        for c in campana:
+            if _fecha_de(c.get("fecha")) != fecha or not c.get("video"):
+                continue
+            # La misma carrera: el numero viene en "reunion" o en el link (/carrera/123/5-...).
+            n = str(c.get("reunion", "")).strip()
+            m = re.search(r"/carrera/\d+/(\d+)-", c.get("enlace") or "")
+            if n == str(numero) or (m and m.group(1) == str(numero)):
+                return c["video"]
+    return ""
+
+
+@app.get("/api/video-carrera")
+def api_video_carrera():
+    """El video de una carrera ya corrida, si alguna ficha lo trae. 0 pedidos al sitio."""
+    url = clean(request.args.get("url", ""))
+    try:
+        numero = int(request.args.get("numero", ""))
+    except ValueError:
+        return jsonify(ok=True, video="")
+    return jsonify(ok=True, video=video_de_la_carrera(url, numero) if url else "")
+
+
 @app.get("/api/admin/transmisiones")
 def admin_transmisiones():
     """Las transmisiones de hoy, para el panel."""

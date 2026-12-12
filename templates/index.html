@@ -4925,7 +4925,26 @@ async function verSiHayVivo(fecha, hipodromo){
   const caja = document.getElementById('vivo');
   if (!caja) return;
   caja.style.display = 'none';
+  caja.dataset.tipo = 'vivo';
   cerrarElVivo();
+  // 12/12/2026 (Leandro): si la carrera YA SE CORRIÓ, en vez del vivo va
+  // el video DE ESA carrera, si alguna ficha de sus corredores lo trae
+  // (0 pedidos al Stud Book). Si no hay video, queda el vivo como antes.
+  const corrida = (participantesActuales || []).some(p => p && p.puesto);
+  if (corrida && meetingUrlElegida && carreraElegida){
+    try{
+      const v = await apiGet('/api/video-carrera?url=' + encodeURIComponent(meetingUrlElegida)
+                             + '&numero=' + encodeURIComponent(carreraElegida.numero));
+      if (v.video){
+        caja.dataset.video = v.video;
+        caja.dataset.tipo = 'carrera';
+        document.getElementById('vivo-tit').textContent = 'Ver esta carrera';
+        document.getElementById('vivo-sub').textContent = 'tocá para ver el video de la carrera';
+        caja.style.display = 'block';
+        return;
+      }
+    }catch(e){ /* sin video: sigue con el vivo */ }
+  }
   try{
     const d = await apiGet('/api/transmision?fecha='
       + encodeURIComponent(fecha) + '&hipodromo=' + encodeURIComponent(hipodromo));
@@ -4964,7 +4983,8 @@ function cerrarElVivo(){
   const sub = document.getElementById('vivo-sub');
   if (dentro){ dentro.innerHTML = ''; dentro.classList.remove('abierta'); }
   if (flecha) flecha.textContent = '▸';
-  if (sub) sub.textContent = 'tocá para ver la transmisión';
+  const esCarrera = (document.getElementById('vivo') || {dataset:{}}).dataset.tipo === 'carrera';
+  if (sub) sub.textContent = esCarrera ? 'tocá para ver el video de la carrera' : 'tocá para ver la transmisión';
   vivoAbierto = false;
 }
 
