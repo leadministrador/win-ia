@@ -575,6 +575,7 @@ def _armar_pronostico(reunion, carrera, data):
         # Ranking por pista (04/12/2026): sale de la lectura del pronostico
         # nuevo, que ya esta en memoria: 0 pedidos al sitio.
         "por_pista": A.ranking_por_pista(completos, fecha),
+        "pista_mejor": True,
     })
     ESTADO["pronosticos_armados"] += 1
     return True
@@ -592,7 +593,9 @@ def _pronostico_sirve(reunion, carrera, data):
             and "por_pista" in listo
             # Los armados antes del 20/12/2026 tienen solo 4: se rearman
             # (de la base, 0 pedidos al sitio).
-            and "ranking_todos" in listo)
+            and "ranking_todos" in listo
+            # Los armados antes de la mejor carrera por pista: se rearman.
+            and listo.get("pista_mejor"))
 
 
 # ───────────────────────────────────────────── el circuito

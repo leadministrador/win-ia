@@ -1694,6 +1694,14 @@
   .pron-pos{ font-family:'Barlow Condensed',sans-serif; font-weight:800; font-size:32px; color:var(--naranja); width:38px; }
   .pron-nombre{ font-size:19px; font-weight:800; }
   .pron-pct{ font-family:'Barlow Condensed',sans-serif; font-weight:800; font-size:28px; color:var(--tinta); width:62px; }
+  /* 20/12/2026: mejor carrera en cada pista, debajo de cada caballo */
+  .pron-row{ flex-wrap:wrap; }
+  .pron-pistas{ flex-basis:100%; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px; margin-top:8px; }
+  .pron-pista{ min-width:0; overflow:hidden; background:rgba(0,0,0,.05); border-radius:6px; padding:3px 1px; text-align:center; line-height:1.15; }
+  .pron-pista .pp-t{ font-size:10px; opacity:.7; }
+  .pron-pista .pp-v{ font-size:13px; font-weight:700; }
+  .pron-pista .pp-c{ font-size:10px; opacity:.8; }
+  .pron-pista.vacia .pp-v{ opacity:.35; }
   .pron-bar-bg{ height:10px; border-radius:5px; background:var(--pergamino-2); }
   .pron-bar{ background:var(--naranja); border-radius:5px; }
   .comp-nombre{ font-weight:700; }
@@ -3148,6 +3156,30 @@ async function guardarOficial(idx){
   }
 }
 
+// 20/12/2026: cuerpos del ganador en texto corto, con cuartos (2½, ¾).
+function cposTexto(v){
+  if (v == null) return '';
+  const q = Math.round(v * 4) / 4;
+  if (q <= 0) return 'a menos de ¼';
+  const ent = Math.floor(q), fr = {0:'', 0.25:'¼', 0.5:'½', 0.75:'¾'}[q - ent];
+  return 'a ' + (ent || '') + fr + (q > 1 ? ' cpos' : ' cpo');
+}
+
+// 20/12/2026 (Leandro): la mejor carrera de cada caballo en cada pista.
+// Sale de por_pista, que ya viene con el pronostico: 0 pedidos.
+const PISTAS_MEJOR = [['Arena normal','A. normal'], ['Arena húmeda','A. húmeda'],
+  ['Arena pesada','A. pesada'], ['Arena barrosa','A. barrosa'], ['Césped','Césped']];
+function filaMejorPista(nombre){
+  const f = (typeof porPista !== 'undefined' && porPista || []).find(x => x && x.nombre === nombre);
+  const m = (f && f.mejor) || {};
+  return '<div class="pron-pistas">' + PISTAS_MEJOR.map(([col, corto]) => {
+    const v = m[col];
+    if (!v) return `<div class="pron-pista vacia"><div class="pp-t">${corto}</div><div class="pp-v">—</div></div>`;
+    return `<div class="pron-pista"><div class="pp-t">${corto}</div><div class="pp-v">${v[0]}º</div>`
+      + (v[0] > 1 && v[1] != null ? `<div class="pp-c">${cposTexto(v[1])}</div>` : '') + '</div>';
+  }).join('') + '</div>';
+}
+
 function renderPronostico(ranking, respuesta){
   const pron = document.getElementById('pronostico');
   pron.innerHTML = '';
@@ -3230,6 +3262,7 @@ function renderPronostico(ranking, respuesta){
       <div class="pron-bar-wrap">
         <div class="pron-nombre">${p.nombre} ${flecha}</div>
         <div class="pron-bar-bg"><div class="pron-bar" style="width:${Math.min(100,p.probabilidad_relativa*2.2)}%"></div></div>
+
         ${motivos.length
           ? `<button class="ver-motivos" onclick="alternarMotivos('${idMot}')">¿Por qué? ⌄</button>
              <div class="motivos" id="${idMot}">
@@ -3237,7 +3270,8 @@ function renderPronostico(ranking, respuesta){
              </div>`
           : ''}
       </div>
-      <div class="pron-pct">${p.probabilidad_relativa}%</div>`;
+      <div class="pron-pct">${p.probabilidad_relativa}%</div>
+      ${filaMejorPista(p.nombre)}`;
     pron.appendChild(row);
   });
 }

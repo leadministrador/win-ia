@@ -8553,6 +8553,72 @@ def _columnas_de(pista, estado):
     return cols
 
 
+# 20/12/2026 (Leandro): la MEJOR carrera de cada caballo en cada pista,
+# para mostrarla al lado de cada uno en el pronostico. Cesped va junto,
+# con cualquier estado; la arena, separada por estado.
+MEJOR_PISTA = ["Arena normal", "Arena húmeda", "Arena pesada", "Arena barrosa", "Césped"]
+
+
+def _mejor_columna(pista, estado):
+    """En que columna de MEJOR_PISTA cuenta una carrera (o None)."""
+    p = normalize_text(pista or "")
+    if p.startswith("cesped"):
+        return 4
+    if p.startswith("arena"):
+        return {"normal": 0, "humeda": 1, "pesada": 2,
+                "fangosa": 3, "barrosa": 3}.get(normalize_text(estado or ""))
+    return None
+
+
+def _anotar_mejor(pasado, corredores, pista, estado):
+    """
+    De cada caballo, su mejor puesto en esa columna; si empata, el de menos
+    cuerpos del ganador. Va en el mismo array del caballo (_array_caballo).
+    """
+    col = _mejor_columna(pista, estado)
+    if col is None:
+        return
+    llegaron = []
+    for p in corredores:
+        try:
+            llegaron.append((int(p.get("puesto")), p))
+        except (TypeError, ValueError):
+            continue
+    llegaron.sort(key=lambda t: t[0])
+    suma = 0.0
+    for i, (puesto, p) in enumerate(llegaron):
+        if i and suma is not None:
+            v = _cuerpos_a_numero(p.get("cuerpos"))
+            suma = None if v is None else suma + v
+        # Sin cuerpos conocidos se guarda igual el puesto (cuerpos = nan).
+        cpos = 0.0 if puesto == 1 else (suma if suma is not None else float("nan"))
+        c = _array_caballo(pasado, _clave_caballo(p))
+        j = _BASE_MEJOR + 2 * col
+        ya_p, ya_c = c[j], c[j + 1]
+        mejor = (puesto < ya_p or
+                 (puesto == ya_p and not math.isnan(cpos) and (math.isnan(ya_c) or cpos < ya_c)))
+        if mejor:
+            c[j], c[j + 1] = puesto, cpos
+
+
+# Donde empieza la mejor carrera dentro del array de cada caballo.
+_BASE_MEJOR = 2 * len(["Arena", "Césped", "Normal", "Pesada", "Húmeda", "Barrosa"])
+
+
+def _array_caballo(pasado, clave):
+    """
+    El array de cada caballo en "pasado": primero suma y cantidad de cuerpos
+    por columna del ranking por pista (12 numeros, en cero) y despues su
+    mejor puesto y cuerpos por pista (10 numeros, en "nada"). Todo en el
+    MISMO array: MEDIDO, uno aparte por caballo sumaba 6 MB por fecha.
+    """
+    c = pasado.get(clave)
+    if c is None:
+        c = pasado[clave] = array("d", [0.0] * _BASE_MEJOR +
+                                  [float("inf"), float("nan")] * len(MEJOR_PISTA))
+    return c
+
+
 def _clave_caballo(p):
     # El numero del perfil (/ejemplares/perfil/440564/...) como clave: un
     # entero ocupa mucho menos que el link entero. No choca con las demas
@@ -8585,11 +8651,10 @@ def _sumar_cuerpos(pasado, corredores, pista, estado):
     idx = [COLUMNAS_PISTA.index(c) for c in cols]
     for p, d in distancias:
         clave = _clave_caballo(p)
-        c = pasado.get(clave)
-        if c is None:
-            # array de 12 numeros (suma y cantidad por columna): MEDIDO
-            # 15 MB por fecha con diccionarios; asi ocupa bastante menos.
-            c = pasado[clave] = array("d", bytes(8 * 2 * len(COLUMNAS_PISTA)))
+        # array por caballo (suma y cantidad por columna): MEDIDO 15 MB por
+        # fecha con diccionarios; asi ocupa bastante menos. 20/12/2026: el
+        # mismo array guarda tambien su mejor carrera por pista.
+        c = _array_caballo(pasado, clave)
         for i in idx:
             c[2 * i] += d
             c[2 * i + 1] += 1
@@ -8611,10 +8676,16 @@ def ranking_por_pista(participantes, fecha):
         if p.get("retirado"):
             continue
         c = pasado.get(_clave_caballo(p))
+        m = c[_BASE_MEJOR:] if c else None
         filas.append({
             "nombre": p.get("nombre") or "",
             "columnas": {col: [round(c[2 * i] / c[2 * i + 1], 1), int(c[2 * i + 1])]
                          for i, col in enumerate(COLUMNAS_PISTA) if c and c[2 * i + 1]},
+            # 20/12/2026: mejor carrera por pista: [puesto, cuerpos o None].
+            "mejor": {col: [int(m[2 * i]),
+                            None if math.isnan(m[2 * i + 1]) else round(m[2 * i + 1], 2)]
+                      for i, col in enumerate(MEJOR_PISTA)
+                      if m and m[2 * i] != float("inf")},
         })
     return filas
 
@@ -8653,6 +8724,8 @@ def _pasado_para_pronosticar(dia):
             # Ranking por pista (pedido por Leandro 04/12/2026): en la MISMA
             # lectura, asi no se suma otra lectura entera de la base.
             _sumar_cuerpos(pasado, corredores, f["pista"], f["estado"])
+            # 20/12/2026: su mejor carrera en cada pista, en la misma lectura.
+            _anotar_mejor(pasado, corredores, f["pista"], f["estado"])
             # 12/12/2026: cuerpos al ganador de cada caballo (ultimo y promedio).
             _sumar_cuerpos_caballo(pasado, corredores)
             for p in corredores:
