@@ -1972,7 +1972,7 @@
         </div>
 
         <div class="ficha-section">
-          <h4 id="titulo-pronostico">Pronóstico — primeros 4 puestos</h4>
+          <h4 id="titulo-pronostico">Pronóstico — del 1.º al último</h4>
           <div class="pronostico" id="pronostico"></div>
         </div>
       </div>
@@ -2733,6 +2733,9 @@ function ocultarBarra(){
 
 // Retiros que marca el usuario, cuando el Stud Book todavia no los actualizo.
 let retiradosPorMi = [];
+// La ultima respuesta del pronostico, con la lista entera: sirve para
+// sacar un caballo sin volver a calcular.
+let ultimaRespuesta = null;
 
 function marcadoRetirado(nombre){
   return retiradosPorMi.includes((nombre||'').toLowerCase());
@@ -2748,7 +2751,10 @@ async function alternarRetirado(nombre){
     mostrarToast(nombre + ' marcado como retirado. Solo afecta tu pronóstico.');
   }
   renderCompetidores(ultimosParticipantes);
-  await recalcularPronostico();
+  // 20/12/2026 (Leandro): sacar uno NO rehace la cuenta. Se borra ese
+  // caballo y los de abajo suben un lugar, sin cambiar el orden entre
+  // ellos. Por eso no se le pregunta nada al servidor.
+  if (ultimaRespuesta) renderPronostico(ultimaRespuesta.ranking || [], ultimaRespuesta);
 }
 
 function renderCompetidores(participantes){
@@ -3145,6 +3151,20 @@ async function guardarOficial(idx){
 function renderPronostico(ranking, respuesta){
   const pron = document.getElementById('pronostico');
   pron.innerHTML = '';
+  ultimaRespuesta = respuesta || null;
+  // 20/12/2026 (Leandro): del 1.º al ultimo. Si la respuesta trae la lista
+  // entera se usa esa; si no (un pronostico guardado viejo), los 4 de siempre.
+  const entera = (respuesta && Array.isArray(respuesta.ranking_todos) && respuesta.ranking_todos.length)
+    ? respuesta.ranking_todos : ranking;
+  // Los que saco el usuario se borran y los demas suben, en el mismo orden.
+  // El % se vuelve a repartir entre los que quedan, en la misma proporcion:
+  // el orden no cambia.
+  const quedan = entera.filter(p => !marcadoRetirado(p.nombre));
+  const sumaPct = quedan.reduce((t, p) => t + (Number(p.probabilidad_relativa) || 0), 0);
+  ranking = quedan.map(p => ({...p, probabilidad_relativa:
+    (sumaPct > 0 && quedan.length < entera.length)
+      ? Math.round((Number(p.probabilidad_relativa) || 0) / sumaPct * 1000) / 10
+      : p.probabilidad_relativa}));
   if (ranking.length === 0){
     // 12/12/2026: sin el sistema viejo, una carrera puede quedar sin
     // pronostico aunque tenga caballos (el Leadministrador fallo o no hay
@@ -3164,7 +3184,7 @@ function renderPronostico(ranking, respuesta){
   // Título y aviso
   const titulo = document.getElementById('titulo-pronostico');
   if (titulo){
-    titulo.innerHTML = 'Pronóstico — primeros 4 puestos' +
+    titulo.innerHTML = 'Pronóstico — del 1.º al último' +
       (esPersonal ? '<span class="etiqueta-personal">con tus condiciones</span>' : '');
   }
   const aviso = document.getElementById('aviso-personal');
@@ -4002,7 +4022,8 @@ async function recalcularPronostico(){
       ...ultimoContexto,
       participantes: ultimosParticipantes,
       condiciones_usuario: cambios,
-      retirados_usuario: retiradosPorMi,
+      // 20/12/2026: los que saca el usuario ya no van al servidor: la
+      // pantalla los borra de la lista entera, sin recalcular.
     });
     renderPronostico(d.ranking || [], d);
   }catch(e){

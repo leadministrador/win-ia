@@ -556,11 +556,13 @@ def _armar_pronostico(reunion, carrera, data):
         contexto[campo["clave"]] = oficiales.get(campo["clave"], "")
     pesos = A.cargar_pesos()
     # Con pronosticador del Leadministrador cargado, el suyo; si no, el de siempre.
-    _, top = A.pronosticar(completos, contexto, pesos, fecha,
+    todos, top = A.pronosticar(completos, contexto, pesos, fecha,
                            extra={"superficie": data.get("superficie", "")})
     A.cache_set(_clave_listo(reunion["url"], carrera["numero"]), {
         "participantes": completos,
         "ranking": top,
+        # 20/12/2026: la lista entera, del 1.º al ultimo, para la pantalla.
+        "ranking_todos": todos,
         "confianza": round(top[0]["score"], 1) if top else 0,
         "ya_corrida": any(p.get("puesto") for p in corredores),
         "condiciones_oficiales": {c["clave"]: contexto.get(c["clave"], "")
@@ -587,7 +589,10 @@ def _pronostico_sirve(reunion, carrera, data):
     return (listo.get("huella") == _huella(corredores)
             and listo.get("pronosticador") == A.version_pronosticador()
             # Los armados antes del ranking por pista no lo tienen: se rearman.
-            and "por_pista" in listo)
+            and "por_pista" in listo
+            # Los armados antes del 20/12/2026 tienen solo 4: se rearman
+            # (de la base, 0 pedidos al sitio).
+            and "ranking_todos" in listo)
 
 
 # ───────────────────────────────────────────── el circuito

@@ -3024,9 +3024,9 @@ def analizar():
         if len(suyos) < 2:
             suyos = horses   # no dejar la carrera sin participantes
         contexto_usuario["participantes"] = suyos
-        _, top_usuario = pronosticar(suyos, contexto_usuario, pesos, fecha)
+        todos_usuario, top_usuario = pronosticar(suyos, contexto_usuario, pesos, fecha)
         if not top_usuario:
-            top_usuario = top_oficial
+            todos_usuario, top_usuario = ranked_oficial, top_oficial
 
         # Lo que cargo el usuario suma o resta sobre el puntaje ya calculado.
         if datos_caballos:
@@ -3039,15 +3039,16 @@ def analizar():
                 h["score"] = round(h["score"] + extra, 1)
                 h["motivos"] = motivos_u + (h.get("motivos") or [])
             todos_u.sort(key=lambda x: (-x["score"], x.get("nombre") or ""))
-            top_usuario = todos_u[:4]
-            # Se recalcula el porcentaje con los puntajes nuevos.
-            if top_usuario:
+            # Se recalcula el porcentaje con los puntajes nuevos, repartido
+            # entre todos (20/12/2026, igual que el oficial).
+            if todos_u:
                 piso = min(x["score"] for x in todos_u)
-                ventajas = [max(1.0, x["score"] - piso) + 12 for x in top_usuario]
+                ventajas = [max(1.0, x["score"] - piso) + 12 for x in todos_u]
                 suma = sum(ventajas) or 1
-                for x, v in zip(top_usuario, ventajas):
+                for x, v in zip(todos_u, ventajas):
                     x["probabilidad_relativa"] = round(v / suma * 100, 1)
-                _cuadrar_porcentajes(top_usuario)
+                _cuadrar_porcentajes(todos_u)
+            todos_usuario, top_usuario = todos_u, todos_u[:4]
 
         avisos = []
         if cambiadas:
@@ -3062,6 +3063,8 @@ def analizar():
         return jsonify(
             ok=True,
             ranking=top_usuario,
+            # 20/12/2026: la lista entera, del 1.º al ultimo, para la pantalla.
+            ranking_todos=todos_usuario,
             ranking_oficial=top_oficial,
             confianza=round(top_usuario[0]["score"], 1),
             ya_corrida=ya_corrida,
@@ -3076,6 +3079,8 @@ def analizar():
         )
 
     return jsonify(ok=True, ranking=top_oficial,
+                   # 20/12/2026: la lista entera, del 1.º al ultimo, para la pantalla.
+                   ranking_todos=ranked_oficial,
                    confianza=round(top_oficial[0]["score"], 1),
                    ya_corrida=ya_corrida,
                    condiciones_oficiales={c["clave"]: contexto_oficial.get(c["clave"], "")
@@ -8845,14 +8850,18 @@ def _rankear_con_aprendido(M, participantes, contexto, fecha):
         x.pop("_valor", None)
         x["motivos"] = [FRASES_PUESTO[i]] if i < len(FRASES_PUESTO) else []
         x["pronosticador"] = "leadministrador"
-    top = ranked[:4]
-    if top:
+    # 20/12/2026 (Leandro): el 100% se reparte entre TODOS los que corren,
+    # no solo entre los 4 primeros, porque la pantalla ahora muestra del
+    # 1.º al último. Los 4 primeros (top) son los mismos diccionarios, asi
+    # que las estadisticas siguen midiendo a los mismos 4.
+    if ranked:
         piso = min(x["score"] for x in ranked)
-        ventajas = [max(1.0, x["score"] - piso) + 12 for x in top]
+        ventajas = [max(1.0, x["score"] - piso) + 12 for x in ranked]
         suma = sum(ventajas) or 1
-        for x, v in zip(top, ventajas):
+        for x, v in zip(ranked, ventajas):
             x["probabilidad_relativa"] = round(v / suma * 100, 1)
-        _cuadrar_porcentajes(top)
+        _cuadrar_porcentajes(ranked)
+    top = ranked[:4]
     return ranked, top
 
 
@@ -11194,6 +11203,7 @@ def api_motor_pronostico():
                                "Se arma sola, de fondo.")
     return jsonify(ok=True, motor=True, listo=True,
                    ranking=listo.get("ranking", []),
+                   ranking_todos=listo.get("ranking_todos", []),
                    participantes=listo.get("participantes", []),
                    confianza=listo.get("confianza", 0),
                    ya_corrida=listo.get("ya_corrida", False),
